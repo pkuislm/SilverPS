@@ -46,10 +46,21 @@ public static class AotSmoke
             var catalog = ResourceCatalog.Load(snapshotDir);
             var hotUpdate = HotUpdateCatalog.LoadOrEmpty(snapshotDir);
 
-            // 1. Verify MonsterAttributeCatalog + BattleMonsters.json
+            // 1. Verify MonsterAttributeCatalog + BattleMonsters.json + FunctionalNpcPositionCatalog
             var monsterCatalog = new MonsterAttributeCatalog(catalog.Tables);
             Check(monsterCatalog.MappedAttributeCount >= 128,
                 $"Expected >= 128 mapped client AttrIds, got {monsterCatalog.MappedAttributeCount}");
+
+            var npcPositions = new FunctionalNpcPositionCatalog(catalog.Tables);
+            Check(npcPositions.Count >= 1200,
+                $"Expected >= 1200 functional NPC positions, got {npcPositions.Count}");
+            Check(npcPositions.TryGet(17010100, out var cafeNpc) &&
+                cafeNpc.Pos is { X: 13983752, Y: 3287555, Z: 3214152 } &&
+                cafeNpc.Rot is { X: 0, Y: 18000, Z: 0 },
+                "FunctionalNpcPositionCatalog missing/mismatched cafe barista 17010100");
+            Check(npcPositions.TryGet(281304001, out var clueBoard) &&
+                clueBoard.Pos is { X: 13322352, Y: 3228187, Z: 3306839 },
+                "FunctionalNpcPositionCatalog missing/mismatched clue board 281304001");
 
             // 2. Verify schedules & mail config
             var actSchedule = new ActivityScheduleService(catalog.Tables, TimeProvider.System,
@@ -132,9 +143,33 @@ public static class AotSmoke
                 TypePity = { [1u] = new SavedGachaTypePity { SsrPity = 10 } },
                 CharacterObtainCounts = { [1001u] = 1 }
             },
-            Affinities = { [1001UL] = new SavedAffinityInfo { Level = 2, ReadIntelIds = [1004001u] } },
+            Affinities =
+            {
+                [1001UL] = new SavedAffinityInfo
+                {
+                    Level = 2,
+                    ReadIntelIds = [1004001u],
+                    CompletedDateTaskIds = [111003u],
+                    InviteLocationCounts = { [1u] = 1u },
+                    InviteScenarioIds = { [1u] = [101u] }
+                }
+            },
+            DailyInviteRemainingCnt = 3,
             MemoirEvents = [new SavedMemoirEvent { CharUid = 1001UL, Id = 1, EventType = 5 }],
             Letters = { [31150007u] = new SavedLetter { Id = 31150007u, State = 1 } },
+            LettersSeeded = true,
+            DungeonRewardSelections = { [20101UL] = new SavedDungeonRewardSelection { SelectDropId = 100, ContinuousTimes = 2 } },
+            Houses = { [100100201u] = new SavedHouseInfo { HouseId = 100100201u, Owned = true, State = 2, Level = 2 } },
+            HouseSys = new SavedHouseSysState { Level = 2, Exp = 50, CurTargetGroup = 1 },
+            Equipments = { [1UL] = new SavedEquipment { Uid = 1UL, Tid = 13051001u, RefineLevels = [1u] } },
+            Vehicles = { [1001UL] = new SavedVehicle { Uid = 1001UL, Id = 1001, SkinIds = [201001001] } },
+            MapTrackedTargets = [new SavedMapTrackTarget { MapId = 100001001001UL, TagType = 1, TagId = 10 }],
+            Wanted = new SavedWantedState { CreditLevel = 1, ActiveTalents = [1u], PassedIds = [101u] },
+            Balatro = new SavedBalatroState { LevelId = 1, Gold = 4, ClearedLevels = [1u], PassCount = 1 },
+            HorseRace = new SavedHorseRaceState { UnlockedTracks = [1u], BestScores = { [1u] = 5000u }, FinishCount = 1 },
+            Coffee = new SavedCoffeeState { StageScores = { [1u] = 100u }, FinishCount = 1 },
+            Hunt = new SavedHuntState { AcceptedEntries = [1u] },
+            Profile = new SavedProfileCosmetics { HeadFrameId = 22220001u, Introduction = "AOT" },
             Mails = [new SavedMail { MailId = 1001, Title = "AOT", Items = [new SavedMailItem(1, 10)] }],
             BigMonthCard = new SavedBigMonthCardState { Level = 2, ClaimedFreeLevels = [1u] },
             BlindboxDraws = { [1020u] = [new SavedBlindboxRecord { DropId = 100, DrawTime = 1 }] }

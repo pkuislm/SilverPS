@@ -25,6 +25,8 @@ public sealed class RegionProgressService
     private readonly List<(uint SafetyVal, uint LevelId)> _securityLevels = [];
     private readonly Dictionary<ulong, RewardTierDef[]> _rewardsBySubRegion = [];
     private readonly Dictionary<uint, (uint TemplateId, ulong[] SubRegions)> _collectObjInfo = [];
+    private readonly Dictionary<ulong, ulong> _mapToGroundSubRegion = [];
+    private readonly Dictionary<ulong, ulong> _sewerWorldToGroundSubRegion = [];
     private readonly Dictionary<ulong, List<(ulong Id, ulong TemplateId)>> _teleportsBySubRegion = [];
     private readonly Dictionary<ulong, ulong> _teleportSubRegion = [];
     private readonly Dictionary<ulong, List<ulong>> _clusterToTeleports = [];
@@ -174,37 +176,44 @@ public sealed class RegionProgressService
             }
         }
 
-        if (tables.TryGet("P_FunctionalNPCTable", out _))
+        if (tables.TryGet("C_SewerToGround", out var sewerTable))
         {
-            foreach (var npc in tables.Rows<P_FunctionalNPCTable>())
+            foreach (var row in sewerTable.Rows)
             {
-                RegisterFunctionalNpc(npc.ID, npc.MapID, npc.Type, npc.TemplateID,
-                    npc.ExtraInfo.IsEmpty ? "" : npc.ExtraInfo.ToStringUtf8());
+                if (!row.TryGet<ulong>("ID", out var sewerMapId) ||
+                    !row.TryGet<ulong>("GroundID", out var groundId) ||
+                    !_validSubRegions.Contains(groundId))
+                    continue;
+                _mapToGroundSubRegion[sewerMapId] = groundId;
+                var worldId = sewerMapId / 1_000_000_000UL;
+                if (worldId != 0)
+                    _sewerWorldToGroundSubRegion.TryAdd(worldId, groundId);
             }
         }
-        if (tables.TryGet("P_FunctionalNPCTable_Main", out _))
+
+        foreach (var npc in MapService.EnumerateAllFunctionalNpcs(tables))
         {
-            foreach (var row in tables.Rows("P_FunctionalNPCTable_Main"))
-            {
-                if (!row.TryGet<ulong>("ID", out var npcId) ||
-                    !row.TryGet<ulong>("MapID", out var mapId) ||
-                    !row.TryGet<int>("Type", out var npcType) ||
-                    !row.TryGet<ulong>("TemplateID", out var tplId))
-                    continue;
-                var extra = row.Has("ExtraInfo") ? row.GetText("ExtraInfo") : "";
-                RegisterFunctionalNpc(npcId, mapId, npcType, tplId, extra);
-            }
+            RegisterFunctionalNpc(npc.Id, npc.MapId, npc.Type, npc.TemplateId, npc.ExtraInfo);
+        }
+
+        ulong ResolveSubRegion(ulong mapId)
+        {
+            if (_validSubRegions.Contains(mapId)) return mapId;
+            if (_mapToGroundSubRegion.TryGetValue(mapId, out var g1) && _validSubRegions.Contains(g1)) return g1;
+            if (_sewerWorldToGroundSubRegion.TryGetValue(mapId / 1_000_000_000UL, out var g2) && _validSubRegions.Contains(g2)) return g2;
+            return 0;
         }
 
         void RegisterFunctionalNpc(ulong npcId, ulong mapId, int npcType, ulong tplId, string extraInfo)
         {
+            var srId = ResolveSubRegion(mapId);
             if (npcType == 106)
             {
-                if (_validSubRegions.Contains(mapId))
+                if (srId != 0)
                 {
-                    _teleportSubRegion.TryAdd(npcId, mapId);
-                    if (!_teleportsBySubRegion.TryGetValue(mapId, out var list))
-                        _teleportsBySubRegion[mapId] = list = [];
+                    _teleportSubRegion.TryAdd(npcId, srId);
+                    if (!_teleportsBySubRegion.TryGetValue(srId, out var list))
+                        _teleportsBySubRegion[srId] = list = [];
                     if (!list.Any(x => x.Id == npcId))
                         list.Add((npcId, tplId));
                 }
@@ -220,10 +229,11 @@ public sealed class RegionProgressService
                      tables.TryGet<P_SavePointTemplateTable>(tplId, out var spTpl) &&
                      spTpl.BDefault &&
                      tables.TryGet<P_MapDataTable>(mapId, out var spMap) &&
-                     spMap.BClientOnly == 0 &&
-                     _validSubRegions.Contains(spMap.ID))
+                     spMap.BClientOnly == 0)
             {
-                _defaultSavepointSubRegionByWorld.TryAdd(spMap.WorldID, spMap.ID);
+                var spSr = ResolveSubRegion(spMap.ID);
+                if (spSr != 0)
+                    _defaultSavepointSubRegionByWorld.TryAdd(spMap.WorldID, spSr);
             }
         }
 
@@ -348,8 +358,15 @@ public sealed class RegionProgressService
         if (HasPassedQuest11002UnlockStep(state) && _validSubRegions.Contains(BigWorldContainerMapId))
             state.UnlockedSubRegions.Add(BigWorldContainerMapId);
 
-        if (profile.MapId != 0 && profile.MapId != BigWorldContainerMapId && _validSubRegions.Contains(profile.MapId))
-            state.UnlockedSubRegions.Add(profile.MapId);
+        if (profile.MapId != 0 && profile.MapId != BigWorldContainerMapId)
+        {
+            if (_validSubRegions.Contains(profile.MapId))
+                state.UnlockedSubRegions.Add(profile.MapId);
+            else if (_mapToGroundSubRegion.TryGetValue(profile.MapId, out var g1))
+                state.UnlockedSubRegions.Add(g1);
+            else if (_sewerWorldToGroundSubRegion.TryGetValue(profile.MapId / 1_000_000_000UL, out var g2))
+                state.UnlockedSubRegions.Add(g2);
+        }
 
         return state.UnlockedSubRegions.Count != before;
     }

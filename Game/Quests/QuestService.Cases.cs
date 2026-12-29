@@ -187,4 +187,88 @@ public sealed partial class QuestService
             VideoPlayid = req.VideoPlayid
         };
     }
+
+    public SC_Case_Evidence_Decrypted DecryptCaseEvidence(GameplayContext ctx, CS_Case_Evidence_Decrypted req)
+    {
+        ctx.State.DecryptedEvidences.Add(req.EvidenceId);
+        return new SC_Case_Evidence_Decrypted { Result = 0, EvidenceId = req.EvidenceId };
+    }
+
+    public SC_Case_Back_Rsp BackCase(GameplayContext ctx, CS_Case_Back_Req req)
+    {
+        var cid = (uint)req.CaseId;
+        var rsp = new SC_Case_Back_Rsp { Result = 0, BackType = req.BackType };
+        if (ctx.State.Quests.Cases.TryGetValue(cid, out var progress))
+            rsp.ProcessingCase = progress.Snapshot(cid);
+        else
+            rsp.ProcessingCase = new ProcessingCase { CaseId = cid };
+        return rsp;
+    }
+
+    public SC_Case_Publish_Rsp PublishCase(GameplayContext ctx, CS_Case_Publish_Req req)
+    {
+        var cid = (uint)req.CaseId;
+        var already = !ctx.State.PublishedCases.Add(cid);
+        var phase = ctx.State.Quests.Cases.TryGetValue(cid, out var progress) ? progress.FinishedPhase : 0u;
+        return new SC_Case_Publish_Rsp
+        {
+            Result = 0,
+            CaseId = req.CaseId,
+            AlreadyPublished = already,
+            PublishPhase = phase
+        };
+    }
+
+    public SC_Case_Claim_Reward_Rsp ClaimCaseReward(GameplayContext ctx, CS_Case_Claim_Reward_Req req)
+    {
+        var cid = (uint)req.CaseId;
+        var rsp = new SC_Case_Claim_Reward_Rsp { Result = 0, CaseId = req.CaseId };
+        if (tables.TryGet<P_CaseTable>(cid, out var cfg) &&
+            cfg.Reward != 0 &&
+            ctx.State.ClaimedCaseRewards.Add(cid))
+        {
+            // P_CaseTable.Reward may reference a drop id or item id
+            if (tables.TryGet<P_ItemTable>(cfg.Reward, out _))
+            {
+                ctx.Change(cfg.Reward, 1, (int)EnmItemReason.EnmItemChangeCaseReward);
+                rsp.RewardItems.Add(new ItemIdCount { ItemId = cfg.Reward, Count = 1 });
+            }
+        }
+        return rsp;
+    }
+
+    public SC_Case_Clue_UnPut_Rsp UnputClue(GameplayContext ctx, CS_Case_Clue_UnPut_Req req)
+    {
+        ulong caseId = 0;
+        if (tables.TryGet<P_CaseClueTable>((uint)req.ClueId, out var clue))
+        {
+            caseId = clue.CaseID;
+            if (ctx.State.Quests.Cases.TryGetValue(clue.CaseID, out var progress))
+                progress.Slots.Remove((uint)req.ClueId);
+        }
+        return new SC_Case_Clue_UnPut_Rsp { Result = 0, ClueId = req.ClueId, CaseId = caseId };
+    }
+
+    public SC_Case_Clue_Deduce_Rsp DeduceClues(GameplayContext ctx, CS_Case_Clue_Deduce_Req req)
+    {
+        ulong caseId = 0;
+        if (req.ClueIds.Count > 0 && tables.TryGet<P_CaseClueTable>((uint)req.ClueIds[0], out var first))
+        {
+            caseId = first.CaseID;
+            if (ctx.State.Quests.Cases.TryGetValue(first.CaseID, out var progress) && progress.Received)
+            {
+                var before = Pending(ctx.State);
+                var cfg = tables.Get<P_CaseTable>(first.CaseID);
+                AdvanceCase(ctx, cfg, progress);
+                Resolve(ctx);
+                OfferChanges(ctx, before);
+            }
+        }
+        return new SC_Case_Clue_Deduce_Rsp
+        {
+            Result = 0,
+            CaseId = caseId,
+            ClueIds = { req.ClueIds }
+        };
+    }
 }

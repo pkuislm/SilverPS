@@ -38,45 +38,89 @@ public sealed class MapService(ITableManager tables)
     public const uint DefaultTeleportTemplateId = 241406002;
     private readonly HashSet<uint> _defaultSavepointWorlds = BuildDefaultSavepointWorlds(tables);
 
+    internal static IEnumerable<(ulong Id, ulong MapId, int Type, ulong TemplateId, string ExtraInfo)> EnumerateAllFunctionalNpcs(ITableManager tables)
+    {
+        if (tables.TryGet("P_FunctionalNPCTable_QD", out _))
+        {
+            foreach (var npc in tables.Rows<P_FunctionalNPCTable_QD>())
+                yield return (npc.ID, npc.MapID, npc.Type, npc.TemplateID, npc.ExtraInfo.IsEmpty ? "" : npc.ExtraInfo.ToStringUtf8());
+        }
+        if (tables.TryGet("P_FunctionalNPC_Com_QD", out _))
+        {
+            foreach (var npc in tables.Rows<P_FunctionalNPC_Com_QD>())
+                yield return (npc.ID, npc.MapID, npc.Type, npc.TemplateID, npc.ExtraInfo.IsEmpty ? "" : npc.ExtraInfo.ToStringUtf8());
+        }
+        if (tables.TryGet("P_FunctionalNPC_Com", out _))
+        {
+            foreach (var npc in tables.Rows<P_FunctionalNPC_Com>())
+                yield return (npc.ID, npc.MapID, npc.Type, npc.TemplateID, npc.ExtraInfo.IsEmpty ? "" : npc.ExtraInfo.ToStringUtf8());
+        }
+        if (tables.TryGet("P_FunctionalNPCTable_Main", out _))
+        {
+            foreach (var npc in tables.Rows<P_FunctionalNPCTable_Main>())
+                yield return (npc.ID, npc.MapID, npc.Type, npc.TemplateID, npc.ExtraInfo.IsEmpty ? "" : npc.ExtraInfo.ToStringUtf8());
+        }
+        if (tables.TryGet("P_FunctionalNPCTable", out _))
+        {
+            foreach (var npc in tables.Rows<P_FunctionalNPCTable>())
+                yield return (npc.ID, npc.MapID, npc.Type, npc.TemplateID, npc.ExtraInfo.IsEmpty ? "" : npc.ExtraInfo.ToStringUtf8());
+        }
+    }
+
+    internal static bool TryGetAnyFunctionalNpc(ITableManager tables, ulong id, out ulong mapId, out int type, out ulong templateId)
+    {
+        if (tables.TryGet<P_FunctionalNPCTable_QD>(id, out var qdNpc))
+        {
+            mapId = qdNpc.MapID; type = qdNpc.Type; templateId = qdNpc.TemplateID; return true;
+        }
+        if (tables.TryGet<P_FunctionalNPC_Com_QD>(id, out var comQdNpc))
+        {
+            mapId = comQdNpc.MapID; type = comQdNpc.Type; templateId = comQdNpc.TemplateID; return true;
+        }
+        if (tables.TryGet<P_FunctionalNPC_Com>(id, out var comNpc))
+        {
+            mapId = comNpc.MapID; type = comNpc.Type; templateId = comNpc.TemplateID; return true;
+        }
+        if (tables.TryGet<P_FunctionalNPCTable_Main>(id, out var mainNpc))
+        {
+            mapId = mainNpc.MapID; type = mainNpc.Type; templateId = mainNpc.TemplateID; return true;
+        }
+        if (tables.TryGet<P_FunctionalNPCTable>(id, out var baseNpc))
+        {
+            mapId = baseNpc.MapID; type = baseNpc.Type; templateId = baseNpc.TemplateID; return true;
+        }
+        mapId = 0; type = 0; templateId = 0; return false;
+    }
+
     private static HashSet<uint> BuildDefaultSavepointWorlds(ITableManager tables)
     {
         var worlds = new HashSet<uint>();
-        foreach (var npc in tables.Rows<P_FunctionalNPCTable>())
+        foreach (var npc in EnumerateAllFunctionalNpcs(tables))
         {
             if (npc.Type != 101) continue;
-            if (!tables.TryGet<P_SavePointTemplateTable>(npc.TemplateID, out var tpl) || !tpl.BDefault) continue;
-            if (tables.TryGet<P_MapDataTable>(npc.MapID, out var map) && map.BClientOnly == 0)
+            if (!tables.TryGet<P_SavePointTemplateTable>(npc.TemplateId, out var tpl) || !tpl.BDefault) continue;
+            if (tables.TryGet<P_MapDataTable>(npc.MapId, out var map) && map.BClientOnly == 0)
                 worlds.Add(map.WorldID);
         }
         return worlds;
     }
 
     internal static P_MapDataTable? SavepointMap(ITableManager tables, ulong id) =>
-        tables.TryGet<P_FunctionalNPCTable>(id, out var point) && point.Type == 101 &&
-        tables.TryGet<P_SavePointTemplateTable>(point.TemplateID, out _) &&
-        tables.TryGet<P_MapDataTable>(point.MapID, out var map) && map.BClientOnly == 0 ? map : null;
+        TryGetAnyFunctionalNpc(tables, id, out var mapId, out var type, out var templateId) && type == 101 &&
+        tables.TryGet<P_SavePointTemplateTable>(templateId, out _) &&
+        tables.TryGet<P_MapDataTable>(mapId, out var map) && map.BClientOnly == 0 ? map : null;
 
     internal static bool IsDefaultSavepoint(ITableManager tables, ulong id) =>
-        tables.TryGet<P_FunctionalNPCTable>(id, out var point) && point.Type == 101 &&
-        tables.TryGet<P_SavePointTemplateTable>(point.TemplateID, out var tpl) && tpl.BDefault;
+        TryGetAnyFunctionalNpc(tables, id, out _, out var type, out var templateId) && type == 101 &&
+        tables.TryGet<P_SavePointTemplateTable>(templateId, out var tpl) && tpl.BDefault;
 
     internal static P_MapDataTable? TeleportMap(ITableManager tables, ulong id, out bool isDefault)
     {
         isDefault = false;
-        if (!tables.TryGet<P_FunctionalNPCTable>(id, out var point) || point.Type != 106)
-        {
-            if (!tables.TryGet("P_FunctionalNPCTable_Main", out var mainTable) ||
-                mainTable.Row(id) is not { } mainRow ||
-                !mainRow.TryGet<int>("Type", out var mainType) || mainType != 106 ||
-                !mainRow.TryGet<ulong>("MapID", out var mainMapId) ||
-                !mainRow.TryGet<ulong>("TemplateID", out var mainTemplateId))
-                return null;
-            if (!tables.TryGet<P_MapDataTable>(mainMapId, out var mainMap) || mainMap.BClientOnly != 0) return null;
-            isDefault = mainTemplateId == DefaultTeleportTemplateId;
-            return mainMap;
-        }
-        if (!tables.TryGet<P_MapDataTable>(point.MapID, out var map) || map.BClientOnly != 0) return null;
-        isDefault = point.TemplateID == DefaultTeleportTemplateId;
+        if (!TryGetAnyFunctionalNpc(tables, id, out var mapId, out var type, out var templateId) || type != 106)
+            return null;
+        if (!tables.TryGet<P_MapDataTable>(mapId, out var map) || map.BClientOnly != 0) return null;
+        isDefault = templateId == DefaultTeleportTemplateId;
         return map;
     }
 

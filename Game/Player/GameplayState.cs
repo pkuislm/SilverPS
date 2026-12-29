@@ -99,6 +99,11 @@ public sealed class SavedAffinityInfo
     public HashSet<uint> ReadVoiceIds { get; set; } = [];
     public HashSet<uint> CompletedCoupleActionIds { get; set; } = [];
     public HashSet<uint> UnlockedMemoirPhotos { get; set; } = [];
+    public HashSet<uint> ReadMemoirPhotoIds { get; set; } = [];
+    public HashSet<uint> ReadMemoirEventIds { get; set; } = [];
+    public HashSet<uint> CompletedDateTaskIds { get; set; } = [];
+    public Dictionary<uint, uint> InviteLocationCounts { get; set; } = [];
+    public Dictionary<uint, List<uint>> InviteScenarioIds { get; set; } = [];
     public uint CoverPhotoId { get; set; }
 }
 
@@ -157,6 +162,147 @@ public sealed class SavedDynamicCollection
     public int Z { get; set; }
 }
 
+public sealed class SavedDungeonRewardSelection
+{
+    public uint SelectDropId { get; set; }
+    public uint ContinuousTimes { get; set; } = 1;
+}
+
+public sealed class SavedHouseInfo
+{
+    public uint HouseId { get; set; }
+    public int State { get; set; } = 1; // EnmHouseState: 1=Unlock/Purchasable, 2=Owned
+    public bool Owned { get; set; }
+    public uint Level { get; set; } = 1;
+    public uint Income { get; set; }
+    public uint IntelPendingIncome { get; set; }
+    public List<ulong> DispatchedChars { get; set; } = [];
+    public long DispatchTime { get; set; }
+    public long LastSettleTime { get; set; }
+    public List<ulong> InteriorResidents { get; set; } = [];
+}
+
+public sealed class SavedHouseSysState
+{
+    public uint Level { get; set; } = 1;
+    public ulong Exp { get; set; }
+    public uint CurTargetGroup { get; set; } = 1;
+    public ulong AccIncome { get; set; }
+    public long LastClaimTime { get; set; }
+}
+
+public sealed class SavedFurniturePlacement
+{
+    public uint SlotId { get; set; }
+    public uint ItemId { get; set; }
+}
+
+public sealed class SavedEquipment
+{
+    public ulong Uid { get; set; }
+    public uint Tid { get; set; }
+    public ulong OwnerCharUid { get; set; }
+    public bool IsLock { get; set; }
+    public List<uint> RefineLevels { get; set; } = [];
+    public uint EnchantAttrId { get; set; }
+    public uint EnchantLevel { get; set; }
+    public uint PendingEnchantAttrId { get; set; }
+    public uint PendingEnchantLevel { get; set; }
+}
+
+public sealed class SavedVehicle
+{
+    public ulong Uid { get; set; }
+    public int Id { get; set; }
+    public HashSet<int> SkinIds { get; set; } = [];
+}
+
+public sealed class SavedMapTrackTarget
+{
+    public ulong MapId { get; set; }
+    public uint TagType { get; set; }
+    public ulong TagId { get; set; }
+}
+
+public sealed class SavedWantedState
+{
+    public uint CreditExp { get; set; }
+    public uint CreditLevel { get; set; } = 1;
+    public HashSet<uint> ClaimedCreditLevels { get; set; } = [];
+    public HashSet<uint> ActiveTalents { get; set; } = [];
+    public uint TalentPoints { get; set; }
+    public uint ActiveEntryId { get; set; }
+    public uint Step { get; set; }
+    public uint Stamina { get; set; } = 100;
+    public Dictionary<uint, uint> ChooseDrops { get; set; } = [];
+    public Dictionary<uint, uint> Switches { get; set; } = [];
+    public List<uint> Blessings { get; set; } = [];
+    public List<uint> Relics { get; set; } = [];
+    public List<uint> Bionics { get; set; } = [];
+    public HashSet<uint> OwnedGems { get; set; } = [];
+    public HashSet<uint> PassedIds { get; set; } = [];
+    public ulong FinishCount { get; set; }
+}
+
+public sealed class SavedBalatroState
+{
+    public bool InRun { get; set; }
+    public uint LevelId { get; set; }
+    public uint Gold { get; set; }
+    public uint BlindIndex { get; set; }
+    public string SnapshotJson { get; set; } = "";
+    public HashSet<uint> ClearedLevels { get; set; } = [];
+    public ulong PassCount { get; set; }
+}
+
+public sealed class SavedHorseRaceState
+{
+    public HashSet<uint> UnlockedTracks { get; set; } = [];
+    public Dictionary<uint, uint> BestScores { get; set; } = [];
+    public HashSet<uint> ClaimedReplayTracks { get; set; } = [];
+    public uint ActiveTrackId { get; set; }
+    public ulong FinishCount { get; set; }
+}
+
+public sealed class SavedCoffeeState
+{
+    public Dictionary<uint, uint> StageScores { get; set; } = [];
+    public HashSet<uint> ClaimedStageRewards { get; set; } = [];
+    public uint ActiveStageId { get; set; }
+    public ulong FinishCount { get; set; }
+}
+
+public sealed class SavedHuntState
+{
+    public HashSet<uint> UnlockedStages { get; set; } = [1];
+    public HashSet<uint> AcceptedEntries { get; set; } = [];
+    public HashSet<uint> CompletedEntries { get; set; } = [];
+    public ulong FinishCount { get; set; }
+}
+
+public sealed class SavedSilverCreatureState
+{
+    public uint InstituteLevel { get; set; } = 1;
+    public List<uint> OwnedIds { get; set; } = [];
+}
+
+public sealed class SavedProfileCosmetics
+{
+    public uint HeadIconId { get; set; }
+    public uint HeadFrameId { get; set; } = 22220001;
+    public uint TitleId { get; set; }
+    public uint DecorationId { get; set; }
+    public string Introduction { get; set; } = "";
+    public List<ulong> DisplayCharUids { get; set; } = [];
+}
+
+public sealed class SavedChatMessage
+{
+    public ulong SenderUid { get; set; }
+    public string Content { get; set; } = "";
+    public uint Timestamp { get; set; }
+}
+
 public sealed class GameplayState
 {
     public QuestState Quests { get; set; } = new();
@@ -181,6 +327,7 @@ public sealed class GameplayState
     public Dictionary<uint, Dictionary<uint, string>> SettingValues { get; set; } = [];
     public Dictionary<uint, SavedCustomSetting> CustomSettings { get; set; } = [];
     public uint SettingVersion { get; set; } = 1;
+    public HashSet<uint> StartedRookieGuides { get; set; } = [];
     public HashSet<uint> CompletedRookieGuides { get; set; } = [1001];
     public Dictionary<uint, List<uint>> RookieGuideEvents { get; set; } = new() { [1001] = [1] };
     public HashSet<uint> ReadGuides { get; set; } = [];
@@ -211,13 +358,21 @@ public sealed class GameplayState
     public uint CurAbyssRoom { get; set; }
     public GachaState Gacha { get; set; } = new();
     public HashSet<uint> PlayedCaseVideos { get; set; } = [];
+    public HashSet<uint> PublishedCases { get; set; } = [];
+    public HashSet<ulong> DecryptedEvidences { get; set; } = [];
+    public HashSet<uint> ClaimedCaseRewards { get; set; } = [];
     public HashSet<uint> ObservedCollections { get; set; } = [];
+    public HashSet<uint> ReadBooks { get; set; } = [];
     public Dictionary<uint, SavedUrbanMemory> UrbanMemories { get; set; } = [];
+    public Dictionary<uint, HashSet<uint>> ClaimedUrbanMemoryLevels { get; set; } = [];
+    public ulong TrackedCoreCollectionId { get; set; }
+    public HashSet<uint> ClaimedCompendiumAwards { get; set; } = [];
     public HashSet<uint> ClaimedNewbieIds { get; set; } = [];
     public HashSet<uint> ClaimedNewbieStages { get; set; } = [];
     public Dictionary<uint, ulong> NewbieProgress { get; set; } = [];
     public HashSet<uint> UnlockedDungeonGroups { get; set; } = [];
     public Dictionary<ulong, uint> DungeonPassCounts { get; set; } = [];
+    public Dictionary<ulong, SavedDungeonRewardSelection> DungeonRewardSelections { get; set; } = [];
     public ulong ActiveDungeonId { get; set; }
     public uint ActiveDungeonRewardDropId { get; set; }
     public uint ActiveDungeonContinuousTimes { get; set; } = 1;
@@ -231,7 +386,10 @@ public sealed class GameplayState
     public Dictionary<ulong, SavedAffinityInfo> Affinities { get; set; } = [];
     public List<SavedMemoirEvent> MemoirEvents { get; set; } = [];
     public uint TotalRemainingDayGiftCnt { get; set; } = 12;
+    public uint DailyInviteRemainingCnt { get; set; } = 3;
+    public int LastAffinityResetDay { get; set; }
     public Dictionary<uint, SavedLetter> Letters { get; set; } = [];
+    public bool LettersSeeded { get; set; }
     public bool LetterPageOpened { get; set; }
     public uint IntelLevel { get; set; } = 1;
     public ulong TotalIntelCoinEarned { get; set; }
@@ -239,6 +397,60 @@ public sealed class GameplayState
     public Dictionary<uint, uint> StoreBoughtCounts { get; set; } = [];
     public SavedBigMonthCardState BigMonthCard { get; set; } = new();
     public Dictionary<uint, List<SavedBlindboxRecord>> BlindboxDraws { get; set; } = [];
+
+    // Progress counters consumed by GlobalEventEvaluator
+    public ulong TotalStaminaSpent { get; set; }
+    public ulong TotalShopBuyCount { get; set; }
+    public ulong ComposeCount { get; set; }
+    public ulong EquipRefineCount { get; set; }
+    public ulong EquipEnchantCount { get; set; }
+    public ulong ExposeSuccessCount { get; set; }
+    public ulong HouseInvestCount { get; set; }
+    public ulong HouseIncomeClaimCount { get; set; }
+    public ulong HuntFinishCount { get; set; }
+    public ulong BalatroPassCount { get; set; }
+    public ulong CoffeeFinishCount { get; set; }
+    public ulong HorseRaceFinishCount { get; set; }
+    public ulong WantedFinishCount { get; set; }
+    public HashSet<uint> WantedPassedIds { get; set; } = [];
+    public HashSet<uint> UnlockedWindRoads { get; set; } = [];
+
+    // Batch 2 states: House, Furniture, Butler, Equipment, Compose, Vehicle, Map, Newspaper
+    public Dictionary<uint, SavedHouseInfo> Houses { get; set; } = [];
+    public SavedHouseSysState HouseSys { get; set; } = new();
+    public Dictionary<uint, uint> HouseShopBought { get; set; } = [];
+    public Dictionary<uint, List<SavedFurniturePlacement>> FurniturePlacements { get; set; } = [];
+    public Dictionary<uint, uint> FurnitureInventory { get; set; } = [];
+    public HashSet<uint> ClaimedHouseTargetGroups { get; set; } = [];
+    public HashSet<uint> ClaimedHouseInteriorTasks { get; set; } = [];
+    public HashSet<uint> ClaimedHouseInteriorChapters { get; set; } = [];
+    public Dictionary<uint, uint> ButlerSkills { get; set; } = [];
+    public Dictionary<ulong, SavedEquipment> Equipments { get; set; } = [];
+    public ulong NextEquipmentUid { get; set; } = 1;
+    public HashSet<uint> UnlockedRecipes { get; set; } = [];
+    public ulong EquippedVehicleUid { get; set; } = 1001;
+    public int EquippedVehicleId { get; set; } = 1001;
+    public int EquippedVehicleSkinId { get; set; } = 201001001;
+    public Dictionary<ulong, SavedVehicle> Vehicles { get; set; } = [];
+    public List<SavedMapTrackTarget> MapTrackedTargets { get; set; } = [];
+    public HashSet<uint> PublishedNewspaperIds { get; set; } = [];
+    public HashSet<uint> NpcInteractRecords { get; set; } = [];
+    public List<uint> FavoriteGameplayIds { get; set; } = [];
+
+    // Batch 3 states: Wanted, Balatro, HorseRace, Coffee, Hunt, SilverCreature, Profile, Social
+    public SavedWantedState Wanted { get; set; } = new();
+    public SavedBalatroState Balatro { get; set; } = new();
+    public SavedHorseRaceState HorseRace { get; set; } = new();
+    public SavedCoffeeState Coffee { get; set; } = new();
+    public SavedHuntState Hunt { get; set; } = new();
+    public SavedSilverCreatureState SilverCreatures { get; set; } = new();
+    public SavedProfileCosmetics Profile { get; set; } = new();
+    public Dictionary<uint, uint> FriendSettings { get; set; } = [];
+    public Dictionary<string, string> Blackboard { get; set; } = [];
+    public Dictionary<ulong, List<SavedChatMessage>> Chats { get; set; } = [];
+    public HashSet<string> RedeemedCodes { get; set; } = [];
+    public HashSet<uint> ClaimedFollowRewards { get; set; } = [];
+    public List<uint> TextMasks { get; set; } = [];
 
     public PlayerLevelData Levels() => new()
     {

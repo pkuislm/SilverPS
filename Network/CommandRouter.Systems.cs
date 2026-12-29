@@ -62,24 +62,12 @@ public sealed partial class CommandRouter
             },
             (r, e) => new() { TeleportId = r.TeleportId, Result = (uint)e });
 
+        var npcPositions = new FunctionalNpcPositionCatalog(tables);
         Gameplay<CS_Npc_Pos_Req, SC_Npc_Pos_Res>(Cmd.CsNpcPosReq, Cmd.ScNpcPosRes, false,
-            (_, req) =>
-            {
-                var rsp = new SC_Npc_Pos_Res();
-                if (req.MapIds.Count == 0) return rsp;
-                var wanted = req.MapIds.Take(2000).ToHashSet();
-                foreach (var npc in tables.Rows<P_FunctionalNPCTable>())
-                {
-                    if (!wanted.Contains(npc.MapID)) continue;
-                    rsp.Npcs.Add(new NpcPos
-                    {
-                        Id = npc.ID,
-                        Pos = ParseScaledVector(npc.Position?.Items),
-                        Rot = ParseScaledRotator(npc.Rotation?.Items)
-                    });
-                }
-                return rsp;
-            },
+            (_, req) => npcPositions.QueryByMaps(req.MapIds),
+            (_, e) => new() { Result = e });
+        Gameplay<CS_Npc_Pos_By_Id_Req, SC_Npc_Pos_By_Id_Res>(Cmd.CsNpcPosByIdReq, Cmd.ScNpcPosByIdRes, false,
+            (_, req) => npcPositions.QueryByIds(req.NpcIds),
             (_, e) => new() { Result = e });
 
         Gameplay<CS_Patrol_Monster_Req, SC_Patrol_Monster_Res>(Cmd.CsPatrolMonsterReq, Cmd.ScPatrolMonsterRes, false,
@@ -87,33 +75,21 @@ public sealed partial class CommandRouter
 
         Gameplay<CS_Patrol_Monster_Pos_Req, SC_Patrol_Monster_Pos_Res>(
             Cmd.CsPatrolMonsterPosReq, Cmd.ScPatrolMonsterPosRes, false,
-            (_, req) =>
-            {
-                var rsp = new SC_Patrol_Monster_Pos_Res();
-                if (req.BlockList.Count == 0) return rsp;
-                var wanted = req.BlockList.ToHashSet();
-                foreach (var monster in tables.Rows<P_PatrolMonsterClusterTable>())
-                {
-                    if (!wanted.Contains(monster.BlockID)) continue;
-                    rsp.Monsters.Add(new MonsterPos
-                    {
-                        Id = monster.ID,
-                        Pos = ParseScaledVector(monster.Position?.Items),
-                        Rot = ParseScaledRotator(monster.Rotation?.Items)
-                    });
-                }
-                return rsp;
-            },
+            (_, req) => _gameplay.PatrolMonsters.QueryByBlocks(req.BlockList),
             (_, e) => new() { Result = e });
 
         Gameplay<CS_Expose_Get_Monster_List, SC_Expose_Get_Monster_List>(
             Cmd.CsExposeGetMonsterList, Cmd.ScExposeGetMonsterList, false,
-            (_, r) => new() { Subregion = r.Subregion },
+            (_, r) => _gameplay.Expose.GetMonsterList(r.Subregion),
             (r, e) => new() { Result = (uint)e, Subregion = r.Subregion });
         Gameplay<CS_Expose_Get_Line_Data, SC_Expose_Get_Line_Data>(
-            Cmd.CsExposeGetLineData, Cmd.ScExposeGetLineData, false, (_, _) => new(), (_, e) => new() { Ret = e });
+            Cmd.CsExposeGetLineData, Cmd.ScExposeGetLineData, false,
+            (_, _) => _gameplay.Expose.GetLineData(),
+            (_, e) => new() { Ret = e });
         Gameplay<CS_Expose_Get_Region_Count, SC_Expose_Get_Region_Count>(
-            Cmd.CsExposeGetRegionCount, Cmd.ScExposeGetRegionCount, false, (_, _) => new(), (_, e) => new() { Ret = e });
+            Cmd.CsExposeGetRegionCount, Cmd.ScExposeGetRegionCount, false,
+            (_, _) => _gameplay.Expose.GetRegionCount(),
+            (_, e) => new() { Ret = e });
         Gameplay<CS_Collection_Get_List, SC_Collection_Get_List>(
             Cmd.CsCollectionGetList, Cmd.ScCollectionGetList, false,
             (ctx, req) => _gameplay.Collections.GetList(ctx, req),
@@ -123,7 +99,32 @@ public sealed partial class CommandRouter
             (ctx, req) => _gameplay.Collections.Operate(ctx, req),
             (r, e) => new() { Result = e, CollectionItem = new OneCollectionData { UniqId = r.UniqId } });
         Gameplay<CS_Map_Get_All_Targets, SC_Map_Get_All_Targets>(
-            Cmd.CsMapGetAllTargets, Cmd.ScMapGetAllTargets, false, (_, _) => new(), (_, e) => new() { Result = e });
+            Cmd.CsMapGetAllTargets, Cmd.ScMapGetAllTargets, false,
+            (ctx, _) =>
+            {
+                var rsp = new SC_Map_Get_All_Targets();
+                foreach (var t in ctx.State.MapTrackedTargets)
+                    rsp.TrackedTargetList.Add(new TrackedTargetInfo { MapId = t.MapId, TagId = t.TagId, TagType = t.TagType });
+                return rsp;
+            },
+            (_, e) => new() { Result = e });
+        Gameplay<CS_Map_Track_Target, SC_Map_Track_Target>(
+            Cmd.CsMapTrackTarget, Cmd.ScMapTrackTarget, true,
+            (ctx, req) =>
+            {
+                ctx.State.MapTrackedTargets.RemoveAll(t => t.MapId == req.MapId && t.TagType == req.TagType && t.TagId == req.TagId);
+                ctx.State.MapTrackedTargets.Add(new SavedMapTrackTarget { MapId = req.MapId, TagId = req.TagId, TagType = req.TagType });
+                return new SC_Map_Track_Target();
+            },
+            (_, e) => new() { Result = e });
+        Gameplay<CS_Map_Cancel_Track_Target, SC_Map_Cancel_Track_Target>(
+            Cmd.CsMapCancelTrackTarget, Cmd.ScMapCancelTrackTarget, true,
+            (ctx, req) =>
+            {
+                ctx.State.MapTrackedTargets.RemoveAll(t => t.MapId == req.MapId && t.TagType == req.TagType && t.TagId == req.TagId);
+                return new SC_Map_Cancel_Track_Target();
+            },
+            (_, e) => new() { Result = e });
         Gameplay<CS_Req_Region_Progress, SC_Res_Region_Progress>(
             Cmd.CsReqRegionProgress, Cmd.ScResRegionProgress, false,
             (ctx, _) => _gameplay.Regions.GetRegionProgress(ctx),
@@ -133,7 +134,37 @@ public sealed partial class CommandRouter
             (ctx, req) => _gameplay.Regions.ClaimReward(ctx, req),
             (r, e) => new() { Result = (uint)e, SubRegionId = r.SubRegionId });
         Gameplay<CS_Req_Unlocked_Wind_Roads, SC_Res_Unlocked_Wind_Roads>(
-            Cmd.CsReqUnlockedWindRoads, Cmd.ScResUnlockedWindRoads, false, (_, _) => new(), (_, e) => new() { Result = e });
+            Cmd.CsReqUnlockedWindRoads, Cmd.ScResUnlockedWindRoads, false,
+            (ctx, _) =>
+            {
+                var rsp = new SC_Res_Unlocked_Wind_Roads();
+                if (ctx.State.UnlockedWindRoads.Count > 0)
+                {
+                    var entry = new WindRoadData();
+                    foreach (var wr in ctx.State.UnlockedWindRoads.Order())
+                        entry.WindRoadId.Add(wr);
+                    rsp.WindRoads.Add(entry);
+                }
+                return rsp;
+            },
+            (_, e) => new() { Result = e });
+        Gameplay<CS_Req_Unlock_Wind_Road_By_Cost, SC_Res_Unlock_Wind_Road_By_Cost>(
+            Cmd.CsReqUnlockWindRoadByCost, Cmd.ScResUnlockWindRoadByCost, true,
+            (ctx, req) =>
+            {
+                ctx.State.UnlockedWindRoads.Add((uint)req.WindRoadId);
+                return new SC_Res_Unlock_Wind_Road_By_Cost { WindRoadId = req.WindRoadId };
+            },
+            (r, e) => new() { Result = e, WindRoadId = r.WindRoadId });
+        Gameplay<CS_Change_World_Level, SC_Change_World_Level>(
+            Cmd.CsChangeWorldLevel, Cmd.ScChangeWorldLevel, true,
+            (ctx, req) =>
+            {
+                if (req.WorldLevel >= 1 && tables.TryGet<P_WorldLevelTable>(req.WorldLevel, out _))
+                    ctx.State.WorldLevel = req.WorldLevel;
+                return new SC_Change_World_Level { WorldLevel = ctx.State.WorldLevel };
+            },
+            (r, e) => new() { Result = (uint)e, WorldLevel = r.WorldLevel });
 
         // Settings
         Gameplay<CS_Req_Setting, SC_Res_Setting>(Cmd.CsReqSetting, Cmd.ScResSetting, false,
@@ -197,6 +228,23 @@ public sealed partial class CommandRouter
                         GuideId = id, IndexCompleted = { indices }
                     });
                 return rsp;
+            },
+            (_, e) => new() { Result = e });
+
+        Gameplay<CS_Rookie_Guide_Step_Start_Req, SC_Rookie_Guide_Step_Start_Res>(
+            Cmd.CsRookieGuideStepStartReq, Cmd.ScRookieGuideStepStartRes, true,
+            (ctx, req) =>
+            {
+                ctx.State.StartedRookieGuides.Add(req.GuideId);
+                return new SC_Rookie_Guide_Step_Start_Res
+                {
+                    GuideInfo = new Rookie_Guide_Info
+                    {
+                        GuideId = req.GuideId,
+                        StepId = req.StepId,
+                        IsGuideComplete = ctx.State.CompletedRookieGuides.Contains(req.GuideId)
+                    }
+                };
             },
             (_, e) => new() { Result = e });
 
@@ -331,10 +379,105 @@ public sealed partial class CommandRouter
                 UpdatedDynamicReadList = { req.MarkDynamicReadList }
             },
             (_, e) => new() { Result = e });
+        Gameplay<CS_Urban_Memory_Read_Book_Request, SC_Urban_Memory_Read_Book_Response>(
+            Cmd.CsUrbanMemoryReadBookRequest, Cmd.ScUrbanMemoryReadBookResponse, true,
+            (ctx, req) =>
+            {
+                ctx.State.ReadBooks.Add(req.BookItemId);
+                return new SC_Urban_Memory_Read_Book_Response { BookItemId = req.BookItemId };
+            },
+            (r, e) => new() { Result = e, BookItemId = r.BookItemId });
+        Gameplay<CS_Urban_Memory_Submit_Request, SC_Urban_Memory_Submit_Response>(
+            Cmd.CsUrbanMemorySubmitRequest, Cmd.ScUrbanMemorySubmitResponse, true,
+            (ctx, req) =>
+            {
+                if (!ctx.State.UrbanMemories.TryGetValue(req.UrbanMemoryId, out var mem))
+                    ctx.State.UrbanMemories[req.UrbanMemoryId] = mem = new SavedUrbanMemory { Level = 1 };
+                uint addExp = 0;
+                foreach (var item in req.SubmitItems)
+                {
+                    if (item.ItemId == 0 || item.Count == 0) continue;
+                    ctx.Change(item.ItemId, -(long)item.Count, (int)EnmItemReason.EnmItemChangeUrbanMemoryObserveReward);
+                    addExp += item.Count * 10;
+                }
+                mem.Exp += addExp;
+                if (tables.TryGet("P_UrbanMemoryLevelGroupTable", out _))
+                {
+                    var lvRows = tables.Rows<P_UrbanMemoryLevelGroupTable>()
+                        .Where(r => r.UrbanMemoryID == req.UrbanMemoryId)
+                        .ToDictionary(static r => r.UrbanMemoryLevel, static r => r.LevelExp);
+                    while (lvRows.TryGetValue(mem.Level + 1, out var need) && need > 0 && mem.Exp >= need)
+                    {
+                        mem.Exp -= need;
+                        mem.Level++;
+                    }
+                }
+                return new SC_Urban_Memory_Submit_Response
+                {
+                    UrbanMemoryId = req.UrbanMemoryId,
+                    SubmittedItems = { req.SubmitItems },
+                    NewLevel = mem.Level,
+                    NewExperience = mem.Exp
+                };
+            },
+            (r, e) => new() { Result = e, UrbanMemoryId = r.UrbanMemoryId });
+        Gameplay<CS_Urban_Memory_Claim_Level_Reward_Request, SC_Urban_Memory_Claim_Level_Reward_Response>(
+            Cmd.CsUrbanMemoryClaimLevelRewardRequest, Cmd.ScUrbanMemoryClaimLevelRewardResponse, true,
+            (ctx, req) =>
+            {
+                var rsp = new SC_Urban_Memory_Claim_Level_Reward_Response { UrbanMemoryId = req.UrbanMemoryId };
+                var curLv = ctx.State.UrbanMemories.GetValueOrDefault(req.UrbanMemoryId)?.Level ?? 0;
+                if (!ctx.State.ClaimedUrbanMemoryLevels.TryGetValue(req.UrbanMemoryId, out var claimed))
+                    ctx.State.ClaimedUrbanMemoryLevels[req.UrbanMemoryId] = claimed = [];
+                if (tables.TryGet("P_UrbanMemoryLevelGroupTable", out _))
+                {
+                    foreach (var row in tables.Rows<P_UrbanMemoryLevelGroupTable>()
+                                 .Where(r => r.UrbanMemoryID == req.UrbanMemoryId && r.UrbanMemoryLevel <= curLv && claimed.Add(r.UrbanMemoryLevel))
+                                 .OrderBy(static r => r.UrbanMemoryLevel))
+                    {
+                        var rewards = SilverPalace.Game.Systems.ProgressionSystemsService.ParseItemPairs(row.LevelRewardItem);
+                        foreach (var (iid, cnt) in rewards)
+                            _gameplay.Drops.GrantItem(ctx, iid, cnt, EnmItemReason.EnmItemChangeUrbanMemoryLevelUpReward);
+                        SilverPalace.Game.Systems.DropService.PushAwardShow(ctx, rewards, EnmItemReason.EnmItemChangeUrbanMemoryLevelUpReward);
+                        rsp.RewardedList.Add(new UrbanMemoryRewardInfo
+                        {
+                            UrbanMemoryId = req.UrbanMemoryId,
+                            Level = row.UrbanMemoryLevel,
+                            IsRewarded = true
+                        });
+                    }
+                }
+                return rsp;
+            },
+            (r, e) => new() { Result = e, UrbanMemoryId = r.UrbanMemoryId });
+        Gameplay<CS_Urban_Memory_Set_Track_Req, SC_Urban_Memory_Set_Track_Rsp>(
+            Cmd.CsUrbanMemorySetTrackReq, Cmd.ScUrbanMemorySetTrackRsp, true,
+            (ctx, req) =>
+            {
+                ctx.State.TrackedCoreCollectionId = req.TrackedCoreCollectionId;
+                return new SC_Urban_Memory_Set_Track_Rsp { TrackedCoreCollectionId = req.TrackedCoreCollectionId };
+            },
+            (r, e) => new() { Result = e, TrackedCoreCollectionId = r.TrackedCoreCollectionId });
         Gameplay<CS_Urban_Memory_Get_Track_Req, SC_Urban_Memory_Get_Track_Rsp>(
-            Cmd.CsUrbanMemoryGetTrackReq, Cmd.ScUrbanMemoryGetTrackRsp, false, (_, _) => new(), (_, e) => new() { Result = e });
+            Cmd.CsUrbanMemoryGetTrackReq, Cmd.ScUrbanMemoryGetTrackRsp, false,
+            (ctx, _) => new() { TrackedCoreCollectionId = ctx.State.TrackedCoreCollectionId },
+            (_, e) => new() { Result = e });
         Gameplay<CS_Compendium_Get_Data, SC_Compendium_Get_Data>(
-            Cmd.CsCompendiumGetData, Cmd.ScCompendiumGetData, false, (_, _) => new(), (_, e) => new() { Result = e });
+            Cmd.CsCompendiumGetData, Cmd.ScCompendiumGetData, false,
+            (ctx, _) => new() { AwardClaimed = { ctx.State.ClaimedCompendiumAwards.Order() } },
+            (_, e) => new() { Result = e });
+        Gameplay<CS_Compendium_Award_Claim, SC_Compendium_Award_Claim>(
+            Cmd.CsCompendiumAwardClaim, Cmd.ScCompendiumAwardClaim, true,
+            (ctx, req) =>
+            {
+                ctx.State.ClaimedCompendiumAwards.Add(req.AwardId);
+                return new SC_Compendium_Award_Claim { AwardId = req.AwardId };
+            },
+            (r, e) => new() { Result = e, AwardId = r.AwardId });
+        Gameplay<CS_Compendium_Award_Claim_All, SC_Compendium_Award_Claim_All>(
+            Cmd.CsCompendiumAwardClaimAll, Cmd.ScCompendiumAwardClaimAll, true,
+            (ctx, _) => new() { AwardClaimed = { ctx.State.ClaimedCompendiumAwards.Order() } },
+            (_, e) => new() { Result = e });
         Gameplay<CS_Charge_Goods_List, SC_Charge_Goods_List>(
             Cmd.CsChargeGoodsList, Cmd.ScChargeGoodsList, false,
             (_, _) =>
@@ -414,10 +557,98 @@ public sealed partial class CommandRouter
             (r, e) => new() { Result = e, GoodsId = r.GoodsId, RequestId = r.RequestId });
         Gameplay<CS_Charge_Debt_State_Req, SC_Charge_Debt_State_Rsp>(
             Cmd.CsChargeDebtStateReq, Cmd.ScChargeDebtStateRsp, false, (_, _) => new(), (_, e) => new() { Result = e });
-        Gameplay<CS_House_Info_Req, SC_House_Info_Rsp>(
-            Cmd.CsHouseInfoReq, Cmd.ScHouseInfoRsp, false,
-            (_, _) => new() { HouseSysInfo = new HouseSysInfo() },
-            (_, e) => new() { Result = e, HouseSysInfo = new HouseSysInfo() });
+        Gameplay<CS_Store_Goods_Buy_Req, SC_Store_Goods_Buy_Rsp>(
+            Cmd.CsStoreGoodsBuyReq, Cmd.ScStoreGoodsBuyRsp, true,
+            (ctx, req) =>
+            {
+                var qty = Math.Max(1u, req.Num);
+                TableRow? matched = null;
+                foreach (var tname in new[] { "P_StoreTable_Gift", "P_StoreTable_Item" })
+                {
+                    if (!tables.TryGet(tname, out _)) continue;
+                    matched = tables.Rows(tname).FirstOrDefault(r => r.TryGet<uint>("ID", out var id) && id == req.Id);
+                    if (matched != null) break;
+                }
+                if (matched != null)
+                {
+                    var itemId = matched.TryGet<uint>("Item_Id", out var iid) ? iid : 0u;
+                    var itemNum = matched.TryGet<uint>("Item_num", out var inum) ? Math.Max(1u, inum) : 1u;
+                    var curParam = matched.TryGet<uint>("Currency_Param", out var cp) ? cp : 0u;
+                    var price = matched.TryGet<uint>("Original_Price", out var op) ? op : 0u;
+                    if (curParam != 0 && price > 0)
+                    {
+                        var totalPrice = (long)price * qty;
+                        if (ctx.Count(curParam) >= totalPrice)
+                            ctx.Change(curParam, -totalPrice, (int)EnmItemReason.EnmItemChangeShopBuy);
+                    }
+                    if (itemId != 0)
+                        _gameplay.Drops.GrantItem(ctx, itemId, (long)itemNum * qty, EnmItemReason.EnmItemChangeShopBuy);
+                }
+                ctx.State.StoreBoughtCounts[req.Id] = ctx.State.StoreBoughtCounts.GetValueOrDefault(req.Id) + qty;
+                ctx.State.TotalShopBuyCount += qty;
+                return new SC_Store_Goods_Buy_Rsp { ChargeType = req.ChargeType, Id = req.Id, Num = qty };
+            },
+            (r, e) => new() { Result = e, ChargeType = r.ChargeType, Id = r.Id, Num = r.Num });
+        Gameplay<CS_Big_Month_Card_Buy_Level_Req, SC_Big_Month_Card_Buy_Level_Rsp>(
+            Cmd.CsBigMonthCardBuyLevelReq, Cmd.ScBigMonthCardBuyLevelRsp, true,
+            (ctx, req) =>
+            {
+                ctx.State.BigMonthCard.Level += req.BuyLevel;
+                return new SC_Big_Month_Card_Buy_Level_Rsp
+                {
+                    Data = new BigMonthCardData
+                    {
+                        Grade = (EnmBigMonthCardGrade)ctx.State.BigMonthCard.Grade,
+                        Level = ctx.State.BigMonthCard.Level,
+                        Exp = ctx.State.BigMonthCard.Exp
+                    }
+                };
+            },
+            (_, e) => new() { Result = e });
+        Gameplay<CS_Mini_Item_Exchange_Req, SC_Mini_Item_Exchange_Rsp>(
+            Cmd.CsMiniItemExchangeReq, Cmd.ScMiniItemExchangeRsp, true,
+            (ctx, req) =>
+            {
+                if (req.DesItemId != 0 && req.DesItemCount > 0)
+                    _gameplay.Drops.GrantItem(ctx, req.DesItemId, req.DesItemCount, EnmItemReason.EnmItemChangeShopBuy);
+                return new SC_Mini_Item_Exchange_Rsp
+                {
+                    SrcItemId = req.SrcItemId,
+                    DesItemId = req.DesItemId,
+                    DesItemCount = req.DesItemCount
+                };
+            },
+            (r, e) => new() { Result = e, SrcItemId = r.SrcItemId, DesItemId = r.DesItemId });
+        Gameplay<CS_Mini_Diamond_Power_Exchange_Req, SC_Mini_Diamond_Power_Exchange_Rsp>(
+            Cmd.CsMiniDiamondPowerExchangeReq, Cmd.ScMiniDiamondPowerExchangeRsp, true,
+            (ctx, req) =>
+            {
+                ctx.State.Stamina = (ctx.State.Stamina ?? 240u) + 60u;
+                return new SC_Mini_Diamond_Power_Exchange_Rsp { ExchangeId = req.ExchangeId };
+            },
+            (r, e) => new() { Result = e, ExchangeId = r.ExchangeId });
+        Gameplay<CS_Mini_Multi_Item_Exchange_Req, SC_Mini_Multi_Item_Exchange_Rsp>(
+            Cmd.CsMiniMultiItemExchangeReq, Cmd.ScMiniMultiItemExchangeRsp, true,
+            (ctx, req) =>
+            {
+                var rsp = new SC_Mini_Multi_Item_Exchange_Rsp { FailIndex = -1 };
+                foreach (var e in req.Entries)
+                {
+                    if (e.DesItemId != 0 && e.DesItemCount > 0)
+                        _gameplay.Drops.GrantItem(ctx, e.DesItemId, e.DesItemCount, EnmItemReason.EnmItemChangeShopBuy);
+                    rsp.Results.Add(new ItemExchangeEntryResult { DesItemId = e.DesItemId, DesItemCount = e.DesItemCount });
+                }
+                return rsp;
+            },
+            (_, e) => new() { Result = e });
+        Gameplay<CS_Monthly_Card_Reward_Claim_Req, SC_Monthly_Card_Reward_Claim_Rsp>(
+            Cmd.CsMonthlyCardRewardClaimReq, Cmd.ScMonthlyCardRewardClaimRsp, true,
+            (_, _) => new() { RewardState = true },
+            (_, e) => new() { Result = e });
+        Gameplay<CS_Battle_Pass_Award, SC_Battle_Pass_Award>(
+            Cmd.CsBattlePassAward, Cmd.ScBattlePassAward, true,
+            (_, req) => new() { Id = req.Id },
+            (r, e) => new() { Result = e, Id = r.Id });
         Gameplay<CS_Month_Card_Query, SC_Month_Card_Query>(
             Cmd.CsMonthCardQuery, Cmd.ScMonthCardQuery, false, (_, _) => new(), (_, e) => new() { Result = e });
         Gameplay<CS_Monthly_Card_Reward_Status_REQ, SC_Monthly_Card_Reward_Status_RSP>(
@@ -544,61 +775,59 @@ public sealed partial class CommandRouter
             Cmd.CsReqAbyssStarAward, Cmd.ScResAbyssStarAward, true,
             (ctx, req) => _gameplay.Activities.ClaimAbyssStarAward(ctx, req),
             (r, e) => new() { Result = e, AbyssId = r.AbyssId });
-        Gameplay<CS_Compose_Get_Recipes, SC_Compose_Get_Recipes>(
-            Cmd.CsComposeGetRecipes, Cmd.ScComposeGetRecipes, false, (_, _) => new(), (_, e) => new() { Result = e });
-        Gameplay<CS_Equipment_Data, SC_Equipment_Data>(
-            Cmd.CsEquipmentData, Cmd.ScEquipmentData, false,
-            (_, req) => new() { PageCur = Math.Max(1u, req.Page), PageMax = 1 },
-            (_, e) => new() { Result = e });
-        Gameplay<CS_Text_Mask_Query_Req, SC_Text_Mask_Query_Rsp>(
-            Cmd.CsTextMaskQueryReq, Cmd.ScTextMaskQueryRsp, false, (_, _) => new(), (_, e) => new() { Result = e });
         Gameplay<CS_Newspaper_All_Req, SC_Newspaper_All_Rsp>(
-            Cmd.CsNewspaperAllReq, Cmd.ScNewspaperAllRsp, false, (_, _) => new(), (_, e) => new() { Result = e });
-        Gameplay<CS_Follow_Reward_Req, SC_Follow_Reward_Rsp>(
-            Cmd.CsFollowRewardReq, Cmd.ScFollowRewardRsp, false, (_, _) => new(), (_, e) => new() { Result = e });
-        Gameplay<CS_Wanted_Talent_Req, SC_Wanted_Talent_Rsp>(
-            Cmd.CsWantedTalentReq, Cmd.ScWantedTalentRsp, false, (_, _) => new(), (_, e) => new() { Result = e });
-        Gameplay<CS_Wanted_Gem_Chain_Req, SC_Wanted_Gem_Chain_Rsp>(
-            Cmd.CsWantedGemChainReq, Cmd.ScWantedGemChainRsp, false,
-            (_, _) => new() { GemChain = new CmdWantedGemChain() },
+            Cmd.CsNewspaperAllReq, Cmd.ScNewspaperAllRsp, false,
+            (ctx, _) =>
+            {
+                var rsp = new SC_Newspaper_All_Rsp { PeriodId = 1 };
+                if (tables.TryGet("P_Newspaper_Message", out ResourceTable? _))
+                    foreach (var r in tables.Rows<P_Newspaper_Message>().Take(20))
+                        rsp.AvailableMessageIds.Add(r.ID);
+                if (ctx.State.PublishedNewspaperIds.Count > 0)
+                    rsp.NewsHistory.Add(new NewspaperIssueArchive { PeriodId = 1, MessageIds = { ctx.State.PublishedNewspaperIds.Order() } });
+                return rsp;
+            },
             (_, e) => new() { Result = e });
-        Gameplay<CS_Hunt_Book_Query_Req, SC_Hunt_Book_Query_Rsp>(
-            Cmd.CsHuntBookQueryReq, Cmd.ScHuntBookQueryRsp, false,
-            (_, _) => new() { Book = new HuntBook() },
+        Gameplay<CS_Newspaper_Publish_Req, SC_Newspaper_Publish_Rsp>(
+            Cmd.CsNewspaperPublishReq, Cmd.ScNewspaperPublishRsp, true,
+            (ctx, req) =>
+            {
+                foreach (var mid in req.MessageIds) ctx.State.PublishedNewspaperIds.Add(mid);
+                return new SC_Newspaper_Publish_Rsp
+                {
+                    Issue = new NewspaperIssueArchive
+                    {
+                        PeriodId = 1,
+                        MessageIds = { req.MessageIds },
+                        FeedbackConfigIds = { req.FeedbackConfigIds }
+                    }
+                };
+            },
             (_, e) => new() { Result = e });
         Gameplay<CS_Intel_Risk_Value_Req, SC_Intel_Risk_Value_Rsp>(
             Cmd.CsIntelRiskValueReq, Cmd.ScIntelRiskValueRsp, false,
             (_, _) => new() { RiskValue = 300, RiskCapacity = 300 },
             (_, e) => new() { Result = e });
         Gameplay<CS_Favorite_Gameplay_Full_Req, SC_Favorite_Gameplay_Full_Rsp>(
-            Cmd.CsFavoriteGameplayFullReq, Cmd.ScFavoriteGameplayFullRsp, false, (_, _) => new(), (_, e) => new() { Result = e });
-        Gameplay<CS_Profile_Full_Data_Req, SC_Profile_Full_Data_Rsp>(
-            Cmd.CsProfileFullDataReq, Cmd.ScProfileFullDataRsp, false,
-            (ctx, _) =>
-            {
-                var icons = ctx.State.Characters.UnlockedHeadIcons.Order().ToArray();
-                var defaultIcon = _gameplay.Characters.DefaultHeadIconForGender(ctx.Player.Profile.Gender);
-                var headIconId = icons.Contains(defaultIcon) ? defaultIcon : (icons.Length > 0 ? icons[0] : defaultIcon);
-                var rsp = new SC_Profile_Full_Data_Rsp
-                {
-                    ProfileData = new ProfileData
-                    {
-                        Uid = (ulong)ctx.Player.Id,
-                        Name = ByteString.CopyFromUtf8(ctx.Player.Profile.Name),
-                        NameCode = GameHandlers.NameCodeFor(ctx.Player.Profile),
-                        Level = checked((int)ctx.State.TeamLevel),
-                        WorldLevel = checked((int)ctx.State.WorldLevel),
-                        HeadIconId = headIconId,
-                        HeadFrameId = 22220001,
-                        Gender = (EnmGender)ctx.Player.Profile.Gender,
-                        CharacterUnlockCount = ctx.State.Characters.Owned.Count,
-                        MotiveUnlockCount = ctx.State.Motives.Owned.Count
-                    }
-                };
-                rsp.UnlockedHeadIconList.Add(icons);
-                return rsp;
-            },
+            Cmd.CsFavoriteGameplayFullReq, Cmd.ScFavoriteGameplayFullRsp, false,
+            (ctx, _) => new() { FavoriteIds = { ctx.State.FavoriteGameplayIds } },
             (_, e) => new() { Result = e });
+        Gameplay<CS_Favorite_Gameplay_Change_Req, SC_Favorite_Gameplay_Change_Rsp>(
+            Cmd.CsFavoriteGameplayChangeReq, Cmd.ScFavoriteGameplayChangeRsp, true,
+            (ctx, req) =>
+            {
+                if (req.IsAdd)
+                {
+                    if (!ctx.State.FavoriteGameplayIds.Contains(req.EntryId))
+                        ctx.State.FavoriteGameplayIds.Add(req.EntryId);
+                }
+                else
+                {
+                    ctx.State.FavoriteGameplayIds.Remove(req.EntryId);
+                }
+                return new SC_Favorite_Gameplay_Change_Rsp { EntryId = req.EntryId, IsAdd = req.IsAdd };
+            },
+            (r, e) => new() { Result = e, EntryId = r.EntryId, IsAdd = r.IsAdd });
         Gameplay<CS_LockPicking_Data_Req, SC_LockPicking_Data_Rsp>(
             Cmd.CsLockPickingDataReq, Cmd.ScLockPickingDataRsp, false,
             (_, _) => new() { Info = DefaultLockPickingInfo() },
@@ -617,22 +846,64 @@ public sealed partial class CommandRouter
                 };
             },
             (_, e) => new() { Result = e, Info = DefaultLockPickingInfo() });
-        Gameplay<CS_Chat_Get_Conv_List, SC_Chat_Get_Conv_List>(
-            Cmd.CsChatGetConvList, Cmd.ScChatGetConvList, false, (_, _) => new(), (_, _) => new());
-        Gameplay<CS_Friend_Setting_List_Req, SC_Friend_Setting_List_Rsp>(
-            Cmd.CsFriendSettingListReq, Cmd.ScFriendSettingListRsp, false, (_, _) => new(), (_, e) => new() { Result = e });
-        Gameplay<CS_Furniture_Get_Inventory_Req, SC_Furniture_Get_Inventory_Rsp>(
-            Cmd.CsFurnitureGetInventoryReq, Cmd.ScFurnitureGetInventoryRsp, false, (_, _) => new(), (_, e) => new() { Result = e });
         Gameplay<CS_Vehicle_Data_Req, SC_Vehicle_Data_Rsp>(
             Cmd.CsVehicleDataReq, Cmd.ScVehicleDataRsp, false,
-            (_, _) => new() { Equipped = new VehicleEquipped(), VehicleData = new VehicleData() },
+            (ctx, _) =>
+            {
+                if (ctx.State.Vehicles.Count == 0)
+                    ctx.State.Vehicles[1001] = new SavedVehicle { Uid = 1001, Id = 1001, SkinIds = [201001001] };
+                var data = new VehicleData();
+                foreach (var v in ctx.State.Vehicles.Values.OrderBy(static x => x.Uid))
+                    data.Owned.Add(new OneVehicleData { Uid = v.Uid, Id = v.Id, SkinIds = { v.SkinIds.Order() } });
+                return new SC_Vehicle_Data_Rsp
+                {
+                    Equipped = new VehicleEquipped
+                    {
+                        Uid = ctx.State.EquippedVehicleUid,
+                        Id = ctx.State.EquippedVehicleId,
+                        SkinId = ctx.State.EquippedVehicleSkinId
+                    },
+                    VehicleData = data
+                };
+            },
             (_, e) => new() { Result = e });
+        Gameplay<CS_Vehicle_Change_Req, SC_Vehicle_Change_Rsp>(
+            Cmd.CsVehicleChangeReq, Cmd.ScVehicleChangeRsp, true,
+            (ctx, req) =>
+            {
+                if (req.Uid != 0)
+                {
+                    ctx.State.EquippedVehicleUid = req.Uid;
+                    if (ctx.State.Vehicles.TryGetValue(req.Uid, out var v))
+                        ctx.State.EquippedVehicleId = v.Id;
+                }
+                if (req.SkinId != 0) ctx.State.EquippedVehicleSkinId = req.SkinId;
+                return new SC_Vehicle_Change_Rsp { Uid = ctx.State.EquippedVehicleUid, SkinId = ctx.State.EquippedVehicleSkinId };
+            },
+            (r, e) => new() { Result = e, Uid = r.Uid, SkinId = r.SkinId });
         Gameplay<CS_Vehicle_Horse_Param_Req, SC_Vehicle_Horse_Param_Rsp>(
             Cmd.CsVehicleHorseParamReq, Cmd.ScVehicleHorseParamRsp, false,
             (_, _) => new() { Butler = new ButlerHorseParam() },
             (_, e) => new() { Result = e });
         Gameplay<CS_NpcInteractRecord_Get_Data, SC_NpcInteractRecord_Get_Data>(
-            Cmd.CsNpcInteractRecordGetData, Cmd.ScNpcInteractRecordGetData, false, (_, _) => new(), (_, e) => new() { Result = e });
+            Cmd.CsNpcInteractRecordGetData, Cmd.ScNpcInteractRecordGetData, false,
+            (ctx, _) =>
+            {
+                var rsp = new SC_NpcInteractRecord_Get_Data();
+                foreach (var nid in ctx.State.NpcInteractRecords.Order())
+                    rsp.Records.Add(new NpcInteractRecordData { NpcId = nid, InteractState = EnmNpcInteractRecordState.Finished });
+                return rsp;
+            },
+            (_, e) => new() { Result = e });
+        Gameplay<CS_NpcInteractRecord_Trigger, SC_NpcInteractRecord_Trigger>(
+            Cmd.CsNpcInteractRecordTrigger, Cmd.ScNpcInteractRecordTrigger, true,
+            (ctx, req) =>
+            {
+                if (req.Record != null && req.Record.NpcId != 0)
+                    ctx.State.NpcInteractRecords.Add((uint)req.Record.NpcId);
+                return new SC_NpcInteractRecord_Trigger { Record = req.Record };
+            },
+            (_, e) => new() { Result = e });
         Gameplay<CS_DisableFunctionList, SC_DisableFunctionList>(
             Cmd.CsDisableFunctionList, Cmd.ScDisableFunctionList, false, (_, _) => new(), (_, e) => new() { Result = e });
     }
@@ -645,31 +916,4 @@ public sealed partial class CommandRouter
             Quality = 1, Count = 5, Durability = 100, MaxCount = 5, MaxDurability = 100
         }
     };
-
-    private static Vector3Int ParseScaledVector(Google.Protobuf.Collections.RepeatedField<ByteString>? items)
-    {
-        if (items == null || items.Count < 4) return new Vector3Int();
-        return new Vector3Int
-        {
-            X = ParseScaledCoord(items[1]),
-            Y = ParseScaledCoord(items[2]),
-            Z = ParseScaledCoord(items[3])
-        };
-    }
-
-    private static Vector3Int ParseScaledRotator(Google.Protobuf.Collections.RepeatedField<ByteString>? items)
-    {
-        if (items == null || items.Count < 4) return new Vector3Int();
-        return new Vector3Int
-        {
-            X = ParseScaledCoord(items[1]),
-            Y = ParseScaledCoord(items[2]),
-            Z = ParseScaledCoord(items[3])
-        };
-    }
-
-    private static int ParseScaledCoord(ByteString value) =>
-        double.TryParse(value.ToStringUtf8(), NumberStyles.Float, CultureInfo.InvariantCulture, out var num)
-            ? checked((int)Math.Round(num * 100.0))
-            : 0;
 }

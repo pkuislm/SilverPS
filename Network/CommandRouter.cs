@@ -103,6 +103,14 @@ public sealed partial class CommandRouter
         RegisterCharacters(gameplay.Characters);
         RegisterTeams(gameplay.Teams);
         RegisterBattle(battle);
+        RegisterHouse(gameplay.House);
+        RegisterEquipment(gameplay.Equipment);
+        RegisterWanted(gameplay.Wanted);
+        RegisterBalatro(gameplay.Balatro);
+        RegisterHorseRace(gameplay.HorseRace);
+        RegisterCoffee(gameplay.Coffee);
+        RegisterSubModes(gameplay.SubModes);
+        RegisterSocial();
         RegisterProgression(gameplay.Progression);
         RegisterSystems(catalog.Tables, productCatalog, orders);
 
@@ -113,6 +121,52 @@ public sealed partial class CommandRouter
         {
             Route<TRequest, TResponse>(id, reply, (session, request, _) => handle(session, request), failure);
         }
+    }
+
+    private void OneWayGameplay<TRequest>(Cmd id, bool write, Action<GameplayContext, TRequest> handle)
+        where TRequest : IMessage<TRequest>, new()
+    {
+        var descriptor = new TRequest().Descriptor;
+        Require(id, descriptor.FullName);
+        if (_catalog.Commands[(int)id].Pair != null)
+            throw new InvalidDataException($"Expected unpaired command for {id}.");
+        _routes.Add(id, async (session, packet) =>
+        {
+            var request = (TRequest)descriptor.Parser.ParseFrom(packet.Body);
+            var preNotifications = new List<(Cmd Id, IMessage Body)>();
+            var notifications = new List<(Cmd Id, IMessage Body)>();
+            try
+            {
+                await _login.WithPlayer(session, player => _gameplay.Execute(player, write, context =>
+                {
+                    handle(context, request);
+                    preNotifications.AddRange(context.PreNotifications);
+                    notifications.AddRange(context.Notifications(_gameplay.Currencies));
+                    return true;
+                }));
+            }
+            catch (RuleViolation)
+            {
+                return [];
+            }
+            if (preNotifications.Count == 0 && notifications.Count == 0)
+                return [];
+            var replies = new CSMsgPkg[preNotifications.Count + notifications.Count];
+            var index = 0;
+            for (var i = 0; i < preNotifications.Count; i++)
+            {
+                var (cmd, body) = preNotifications[i];
+                Require(cmd, body.Descriptor.FullName);
+                replies[index++] = Reply(packet, cmd, body.ToByteString());
+            }
+            for (var i = 0; i < notifications.Count; i++)
+            {
+                var (cmd, body) = notifications[i];
+                Require(cmd, body.Descriptor.FullName);
+                replies[index++] = Reply(packet, cmd, body.ToByteString());
+            }
+            return replies;
+        });
     }
 
     private void Gameplay<TRequest, TResponse>(Cmd id, Cmd reply, bool write,

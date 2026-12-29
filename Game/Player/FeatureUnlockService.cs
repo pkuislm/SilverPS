@@ -1,9 +1,10 @@
-using Google.Protobuf;
 using Pb.Network;
 using Pb.Resource;
-using SilverPalace.Game.Quests;
+using SilverPalace.Game.Systems;
+using SilverPalace.Game.World;
 using SilverPalace.Resource;
 using Cmd = Pb.Network.EClientServerCmds;
+using Google.Protobuf;
 
 namespace SilverPalace.Game.Player;
 
@@ -16,28 +17,19 @@ public sealed class FeatureUnlockService
     private sealed record FinishEventDef(uint Id, Clause Clause);
     private sealed record ConditionDef(uint Id, uint[] FinishEvents);
 
-    private readonly Dictionary<ulong, List<(uint TaskId, int Index)>> _mainStepOrder = [];
-    private readonly Dictionary<(uint TaskId, ulong StepId), int> _taskStepIndex = [];
+    private readonly GlobalEventEvaluator _evaluator;
+    private readonly RegionProgressService? _regions;
     private readonly List<FeatureDef> _features = [];
     private readonly Dictionary<uint, FinishEventDef> _finishEvents = [];
     private readonly List<ConditionDef> _conditions = [];
 
-    public FeatureUnlockService(ITableManager tables)
+    public GlobalEventEvaluator Evaluator => _evaluator;
+
+    public FeatureUnlockService(ITableManager tables, GlobalEventEvaluator? evaluator = null,
+        RegionProgressService? regions = null)
     {
-        if (tables.TryGet("P_TasksList_QuestMain", out _))
-        {
-            foreach (var task in tables.Rows<P_TasksList_QuestMain>())
-            {
-                for (var i = 0; i < task.Steps.Count; i++)
-                {
-                    var stepId = task.Steps[i];
-                    _taskStepIndex[(task.ID, stepId)] = i;
-                    if (!_mainStepOrder.TryGetValue(stepId, out var owners))
-                        _mainStepOrder[stepId] = owners = [];
-                    owners.Add((task.ID, i));
-                }
-            }
-        }
+        _evaluator = evaluator ?? new GlobalEventEvaluator(tables);
+        _regions = regions;
 
         if (tables.TryGet("P_UnlockFeatureTable", out _))
         {
@@ -78,67 +70,8 @@ public sealed class FeatureUnlockService
         return result;
     }
 
-    private int GetStepIndex(uint taskId, ulong stepId) =>
-        _taskStepIndex.GetValueOrDefault((taskId, stepId), -1);
-
-    private bool IsMainStepCompleted(GameplayState state, ulong stepId)
-    {
-        if (!_mainStepOrder.TryGetValue(stepId, out var owners)) return false;
-        foreach (var (taskId, idx) in owners)
-        {
-            var key = new QuestKey(1, taskId);
-            if (state.Quests.Finished.Contains(key)) return true;
-            if (state.Quests.Active.Any(t => t.Key == key && GetStepIndex(taskId, t.Step) > idx))
-                return true;
-        }
-        return false;
-    }
-
-    private bool IsMainStepReached(GameplayState state, ulong stepId)
-    {
-        if (!_mainStepOrder.TryGetValue(stepId, out var owners)) return false;
-        foreach (var (taskId, idx) in owners)
-        {
-            var key = new QuestKey(1, taskId);
-            if (state.Quests.Finished.Contains(key)) return true;
-            if (state.Quests.Active.Any(t => t.Key == key && t.Activated && GetStepIndex(taskId, t.Step) >= idx))
-                return true;
-        }
-        return false;
-    }
-
-    private bool Satisfies(GameplayState state, Clause clause)
-    {
-        var args = clause.Args;
-        var need = clause.NeedCount;
-        return clause.SubType switch
-        {
-            0 => true,
-            1 => args.Length > 0 && uint.TryParse(args[0], out var lv) &&
-                 (ulong)state.Characters.Owned.Values.Count(c => c.Level >= lv) >= Math.Max(1UL, need),
-            2 => (ulong)state.Characters.Owned.Count >= Math.Max(1UL, need),
-            3 => need <= 1,
-            4 => args.Length > 0 && uint.TryParse(args[0], out var tid) &&
-                 state.Quests.Finished.Contains(new(1, tid)),
-            5 => args.Length > 0 && ulong.TryParse(args[0], out var sid) &&
-                 IsMainStepCompleted(state, sid),
-            6 => args.Length > 0 && uint.TryParse(args[0], out var tlv) &&
-                 state.TeamLevel >= tlv,
-            15 => args.Length > 0 &&
-                  (state.TriggeredProgressEvents.Contains($"15:{args[0]}") ||
-                   (uint.TryParse(args[0], out var poi) && state.Quests.Finished.Contains(new(2, poi)))),
-            28 => args.Length > 0 && uint.TryParse(args[0], out var rg) &&
-                  state.CompletedRookieGuides.Contains(rg),
-            79 => args.Length > 0 && ulong.TryParse(args[0], out var rsid) &&
-                  IsMainStepReached(state, rsid),
-            129 => args.Length > 0 && uint.TryParse(args[0], out var gg) &&
-                   state.ReadGuides.Contains(gg),
-            161 => args.Length > 0 &&
-                   (state.TriggeredProgressEvents.Contains($"161:{args[0]}") ||
-                    (uint.TryParse(args[0], out var rg2) && state.CompletedRookieGuides.Contains(rg2))),
-            _ => args.Length > 0 && state.TriggeredProgressEvents.Contains($"{clause.SubType}:{args[0]}")
-        };
-    }
+    private bool Satisfies(GameplayState state, Clause clause) =>
+        _evaluator.Evaluate(state, _regions, clause.SubType, clause.Args, clause.NeedCount, isUnlockClause: true).Satisfied;
 
     public HashSet<uint> EvaluateFeatures(GameplayState state)
     {
@@ -181,13 +114,20 @@ public sealed class FeatureUnlockService
         return result;
     }
 
-    public UnlockSnapshot Capture(GameplayState state) => new(EvaluateFeatures(state), EvaluateConditions(state));
+    public UnlockSnapshot Capture(GameplayState state)
+    {
+        // Always evaluate features before conditions so SubType=58 (GES_UnlockFeature) sees newly unlocked features.
+        var features = EvaluateFeatures(state);
+        state.UnlockedFeatures.UnionWith(features);
+        var conditions = EvaluateConditions(state);
+        return new(features, conditions);
+    }
 
     public SC_Unlock_Data_Get BuildUnlockData(GameplayState state)
     {
         var features = EvaluateFeatures(state);
-        var conditions = EvaluateConditions(state);
         state.UnlockedFeatures.UnionWith(features);
+        var conditions = EvaluateConditions(state);
         var rsp = new SC_Unlock_Data_Get();
         foreach (var cid in conditions.Order())
             rsp.UnlockConditionList.Add(cid);
@@ -203,8 +143,8 @@ public sealed class FeatureUnlockService
     public void AppendChanges(GameplayState state, UnlockSnapshot before, List<(Cmd Id, IMessage Body)> notifications)
     {
         var afterFeatures = EvaluateFeatures(state);
-        var afterConditions = EvaluateConditions(state);
         state.UnlockedFeatures.UnionWith(afterFeatures);
+        var afterConditions = EvaluateConditions(state);
 
         if (afterConditions.Any(id => !before.Conditions.Contains(id)))
         {

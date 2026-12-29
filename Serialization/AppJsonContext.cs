@@ -32,6 +32,9 @@ namespace SilverPalace.Serialization;
 [JsonSerializable(typeof(MealBuff))]
 // Config & schedules
 [JsonSerializable(typeof(MonsterAttributeCatalog.MonsterAttributesDocument))]
+[JsonSerializable(typeof(FunctionalNpcPositionCatalog.FunctionalNpcPositionsDocument))]
+[JsonSerializable(typeof(PatrolMonsterPositionCatalog.PatrolMonsterPositionsDocument))]
+[JsonSerializable(typeof(ExposeService.ExposeDefaultsDocument))]
 [JsonSerializable(typeof(List<StarterMailConfig>))]
 [JsonSerializable(typeof(StarterMailConfig))]
 [JsonSerializable(typeof(StarterMailItemConfig))]

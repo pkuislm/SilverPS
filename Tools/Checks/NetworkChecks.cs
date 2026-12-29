@@ -111,6 +111,9 @@ internal static partial class NetworkChecks
         public List<SC_Unlock_Teleport_Ntf> TeleportUnlocks { get; } = [];
         public List<SC_TmpCharacter_Add_Ntf> TrialAdds { get; } = [];
         public List<SC_TmpCharacter_Del_Ntf> TrialDeletes { get; } = [];
+        public List<SC_Newbie_Progress_Update_Ntf> NewbieUpdates { get; } = [];
+        public List<SC_Achievement_Complete_Notify> AchievementNotifications { get; } = [];
+        public List<SC_Letter_Recv_Ntf> LetterNotifications { get; } = [];
 
         public async Task<T> Request<T>(uint id, IMessage request, uint reply, MessageParser<T> parser,
             Action<CSMsgPkg>? onPush = null)
@@ -145,6 +148,12 @@ internal static partial class NetworkChecks
                     TrialAdds.Add(SC_TmpCharacter_Add_Ntf.Parser.ParseFrom(packet.Body));
                 else if (packet.Head.Cmd == 23303)
                     TrialDeletes.Add(SC_TmpCharacter_Del_Ntf.Parser.ParseFrom(packet.Body));
+                else if (packet.Head.Cmd == 10852)
+                    NewbieUpdates.Add(SC_Newbie_Progress_Update_Ntf.Parser.ParseFrom(packet.Body));
+                else if (packet.Head.Cmd == 20454)
+                    AchievementNotifications.Add(SC_Achievement_Complete_Notify.Parser.ParseFrom(packet.Body));
+                else if (packet.Head.Cmd == 23002)
+                    LetterNotifications.Add(SC_Letter_Recv_Ntf.Parser.ParseFrom(packet.Body));
                 else
                     break;
                 packet = await peer.ReceiveAsync(token);

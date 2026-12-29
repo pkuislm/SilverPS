@@ -80,6 +80,15 @@ public sealed partial class QuestService
         Push(ctx, task, Update.EtaskActionUpdateTypeNew);
     }
 
+    public bool TryStartQuest(GameplayContext ctx, QuestKey key)
+    {
+        if (key.Id == 0 || Known(ctx.State.Quests, key)) return false;
+        try { _config.Task(key); } catch (RuleViolation) { return false; }
+        StartNew(ctx, key);
+        Resolve(ctx);
+        return true;
+    }
+
     public SC_Task_Accept_Rsp Accept(GameplayContext ctx, CS_Task_Accept_Req req)
     {
         var key = new QuestKey(req.TaskType, req.TaskId);

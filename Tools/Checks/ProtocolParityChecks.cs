@@ -819,6 +819,122 @@ internal static partial class NetworkChecks
             Check(restoredTeam.CurTeam.TeamType == 0,
                 $"Normal team was not restored after leaving 207001001001: {restoredTeam.CurTeam.TeamType}");
 
+            // 9. Functional NPC & map interactable positions (CS_NPC_POS_REQ 24460 + CS_NPC_POS_BY_ID_REQ 24462).
+            var npcPosMap = await c.Request(24460, new CS_Npc_Pos_Req { MapIds = { 100001001001 } },
+                24461, SC_Npc_Pos_Res.Parser, onPush: DrainParityPush);
+            Check(npcPosMap.Result == 0 && npcPosMap.Npcs.Count >= 100,
+                $"Expected >=100 functional NPC positions on map 100001001001, got {npcPosMap.Npcs.Count}");
+            var cafePos = npcPosMap.Npcs.FirstOrDefault(n => n.Id == 17010100);
+            var boardPos = npcPosMap.Npcs.FirstOrDefault(n => n.Id == 281304001);
+            Check(cafePos?.Pos is { X: 13983752, Y: 3287555, Z: 3214152 } &&
+                  cafePos.Rot is { X: 0, Y: 18000, Z: 0 },
+                $"Missing/mismatched cafe barista 17010100 in SC_Npc_Pos_Res: {cafePos}");
+            Check(boardPos?.Pos is { X: 13322352, Y: 3228187, Z: 3306839 },
+                $"Missing/mismatched clue board 281304001 in SC_Npc_Pos_Res: {boardPos}");
+
+            var comTypes = resources.Tables.Rows<Pb.Resource.P_FunctionalNPC_Com>()
+                .Where(r => r.MapID == 100001001001)
+                .ToDictionary(r => r.ID, r => r.Type);
+            Check(npcPosMap.Npcs.Any(n => comTypes.GetValueOrDefault(n.Id) == 105) &&
+                  npcPosMap.Npcs.Any(n => comTypes.GetValueOrDefault(n.Id) == 108),
+                "SC_Npc_Pos_Res for map 100001001001 is missing Billboard (105) or Observeboard (108) interactables");
+
+            var npcPosById = await c.Request(24462, new CS_Npc_Pos_By_Id_Req { NpcIds = { 17010100, 281304001 } },
+                24463, SC_Npc_Pos_By_Id_Res.Parser, onPush: DrainParityPush);
+            Check(npcPosById.Result == 0 &&
+                  npcPosById.Npcs.Count == 2 &&
+                  npcPosById.Npcs.Any(n => n.Id == 17010100 && n.Pos is { X: 13983752, Y: 3287555, Z: 3214152 }) &&
+                  npcPosById.Npcs.Any(n => n.Id == 281304001 && n.Pos is { X: 13322352, Y: 3228187, Z: 3306839 }),
+                $"SC_Npc_Pos_By_Id_Res mismatch: {npcPosById}");
+
+            // 10. Batch 1/2/3 parity: FeatureUnlock SubType=58, Newbie, RegionProgress, Patrol positions, Letters, Affinity invite, House, Equipment, Vehicle, Balatro, HorseRace, Coffee, Wanted, Profile
+            var testUnlockState = new GameplayState { UnlockedFeatures = [3u, 32u] };
+            var testConditions = new FeatureUnlockService(resources.Tables).EvaluateConditions(testUnlockState);
+            Check(testConditions.Contains(415004101u) && testConditions.Contains(415009102u),
+                $"FeatureUnlockService SubType=58 missing expected dungeon unlock conditions (415004101/415009102)");
+
+            var regionRsp = await c.Request(21200, new CS_Req_Region_Progress(), 21201, SC_Res_Region_Progress.Parser,
+                onPush: DrainParityPush);
+            Check(regionRsp.Result == 0 && regionRsp.RegionProgress.Sum(r => r.SubRegionProgress.Count) > 0,
+                $"CS_Req_Region_Progress failed or empty: {regionRsp.Result}, regions={regionRsp.RegionProgress.Count}");
+
+            var newbieRsp = await c.Request(10850, new CS_Newbie_Get_Data_Request(), 10851, SC_Newbie_Get_Data_Response.Parser,
+                onPush: DrainParityPush);
+            Check(newbieRsp.Result == 0 && newbieRsp.Newbies.Count > 0,
+                $"CS_Newbie_Get_Data_Request failed or empty: {newbieRsp.Result}, count={newbieRsp.Newbies.Count}");
+
+            var patrolCatalog = new PatrolMonsterPositionCatalog(resources.Tables);
+            Check(patrolCatalog.Count >= 313, $"Expected >=313 patrol monster positions, got {patrolCatalog.Count}");
+            var sampleBlocks = resources.Tables.Rows<Pb.Resource.P_PatrolMonsterClusterTable>()
+                .Where(r => r.BlockID > 0)
+                .Select(r => r.BlockID)
+                .Distinct()
+                .Take(5)
+                .ToArray();
+            var patrolReq = new CS_Patrol_Monster_Pos_Req();
+            patrolReq.BlockList.Add(sampleBlocks);
+            var patrolRsp = await c.Request(21503, patrolReq, 21504, SC_Patrol_Monster_Pos_Res.Parser,
+                onPush: DrainParityPush);
+            Check(patrolRsp.Result == 0 && patrolRsp.Monsters.Count > 0 &&
+                  patrolRsp.Monsters.Any(m => m.Pos is { X: not 0 } or { Y: not 0 } or { Z: not 0 }),
+                $"SC_Patrol_Monster_Pos_Res empty or zero positions: {patrolRsp.Monsters.Count}");
+
+            var exposeSvc = new ExposeService();
+            Check(exposeSvc.SubregionCount >= 11, $"Expected >=11 expose subregions, got {exposeSvc.SubregionCount}");
+
+            var equipRsp = await c.Request(22000, new CS_Equipment_Data { Page = 1 }, 22001, SC_Equipment_Data.Parser,
+                onPush: DrainParityPush);
+            Check(equipRsp.Result == 0, $"CS_Equipment_Data failed: {equipRsp.Result}");
+
+            var affInfo = await c.Request(22300, new CS_Req_Affinity_Info(), 22301, SC_Res_Affinity_Info.Parser,
+                onPush: DrainParityPush);
+            Check(affInfo.Result == 0 && affInfo.DailyInviteRemainingCnt == 3,
+                $"Expected DailyInviteRemainingCnt=3, got {affInfo.DailyInviteRemainingCnt}");
+
+            var firstCharUid = affInfo.AffinityList.First().CharUid;
+            var inviteRsp = await c.Request(22333, new CS_Req_Affinity_Invite_Start
+            {
+                CharUid = firstCharUid, LocationId = 1, ScenarioId = 101
+            }, 22334, SC_Res_Affinity_Invite_Start.Parser, onPush: DrainParityPush);
+            Check(inviteRsp.Result == 0 && inviteRsp.DailyInviteRemainingCnt == 2,
+                $"SC_Res_Affinity_Invite_Start mismatch: {inviteRsp}");
+
+            var lettersRsp = await c.Request(23000, new CS_Letter_All_Req(), 23001, SC_Letter_All_Rsp.Parser,
+                onPush: DrainParityPush);
+            Check(lettersRsp.Result == 0 && lettersRsp.LetterDatas.Any(l => l.Id == 31150001),
+                $"Expected starter letter 31150001, got {lettersRsp.LetterDatas.Count} letters");
+
+            var houseRsp = await c.Request(20500, new CS_House_Info_Req(), 20501, SC_House_Info_Rsp.Parser,
+                onPush: DrainParityPush);
+            Check(houseRsp.Result == 0 && houseRsp.HouseList.Count >= 143,
+                $"Expected >=143 houses in SC_House_Info_Rsp, got {houseRsp.HouseList.Count}");
+
+            var vehRsp = await c.Request(24320, new CS_Vehicle_Data_Req(), 24321, SC_Vehicle_Data_Rsp.Parser,
+                onPush: DrainParityPush);
+            Check(vehRsp.Result == 0 && vehRsp.VehicleData.Owned.Count >= 1,
+                $"Expected default owned vehicle, got {vehRsp}");
+
+            var wantedRsp = await c.Request(21000, new CS_Wanted_Outside_Data(), 21001, SC_Wanted_Outside_Data.Parser,
+                onPush: DrainParityPush);
+            Check(wantedRsp.Result == 0, $"Wanted outside data failed: {wantedRsp.Result}");
+
+            var balatroRsp = await c.Request(23620, new CS_Balatro_Query_Req(), 23621, SC_Balatro_Query_Rsp.Parser,
+                onPush: DrainParityPush);
+            Check(balatroRsp.Result == 0, $"Balatro query failed: {balatroRsp.Result}");
+
+            var coffeeRsp = await c.Request(23500, new CS_Req_Coffee_Stage_Info(), 23501, SC_Res_Coffee_Stage_Info.Parser,
+                onPush: DrainParityPush);
+            Check(coffeeRsp.Result == 0, $"Coffee stage info failed: {coffeeRsp.Result}");
+
+            var horseRsp = await c.Request(21607, new CS_Req_Horse_Track_Loading_Info(), 21608, SC_Res_Horse_Track_Loading_Info.Parser,
+                onPush: DrainParityPush);
+            Check(horseRsp.Result == 0, $"Horse track loading info failed: {horseRsp.Result}");
+
+            var profileRsp = await c.Request(23900, new CS_Profile_Full_Data_Req(), 23901, SC_Profile_Full_Data_Rsp.Parser,
+                onPush: DrainParityPush);
+            Check(profileRsp.Result == 0 && profileRsp.ProfileData.Uid == roleId,
+                $"Profile full data mismatch: {profileRsp}");
+
             await c.Request(10011, new CS_Role_Logout { RoleId = roleId }, 10012, SC_Role_Logout.Parser,
                 onPush: DrainParityPush);
         }

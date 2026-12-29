@@ -32,8 +32,9 @@ public sealed partial class QuestService
 
     public SC_SavePoint_Sync SyncSavepoint(GameplayContext ctx, CS_SavePoint_Sync req)
     {
-        if (!tables.TryGet<P_FunctionalNPCTable>(req.SavepointId, out var point) || point.Type != 101 ||
-            !tables.TryGet<P_SavePointTemplateTable>(point.TemplateID, out var template) ||
+        if (!MapService.TryGetAnyFunctionalNpc(tables, req.SavepointId, out _, out var type, out var templateId) ||
+            type != 101 ||
+            !tables.TryGet<P_SavePointTemplateTable>(templateId, out var template) ||
             MapService.SavepointMap(tables, req.SavepointId) is not { } map)
             throw new RuleViolation("missing_map");
         if (ctx.Map is { } current && current.WorldId != map.WorldID)

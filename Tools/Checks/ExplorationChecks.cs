@@ -48,7 +48,7 @@ internal static partial class NetworkChecks
                     if (award.Source == EnmItemReason.EnmItemChangePoiTask && award.Items.Count > 0)
                         poiAwardShows++;
                     break;
-                case 10212 or 10404 or 10315 or 20007 or 10912 or 10913 or 20104 or 21204 or 21205 or 20016: break;
+                case 10212 or 10404 or 10315 or 20007 or 10912 or 10913 or 20104 or 21204 or 21205 or 20016 or 10852 or 20454 or 23002: break;
                 default: throw new InvalidOperationException($"Unexpected POI notification {packet.Head.Cmd}");
             }
         }

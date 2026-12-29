@@ -406,6 +406,7 @@ public static class ReplayStateSeeder
                         seen.Add(pkt.CmdId);
                         var rsp = SC_Res_Affinity_Info.Parser.ParseFrom(pkt.Package.Body);
                         state.TotalRemainingDayGiftCnt = rsp.TotalRemainingDayGiftCnt;
+                        state.DailyInviteRemainingCnt = rsp.DailyInviteRemainingCnt;
                         foreach (var a in rsp.AffinityList)
                         {
                             var saved = new SavedAffinityInfo
@@ -421,12 +422,21 @@ public static class ReplayStateSeeder
                                 CoverPhotoId = a.CoverPhotoId
                             };
                             saved.UnlockedMemoirPhotos.UnionWith(a.UnlockedMemoirPhotos);
+                            saved.CompletedDateTaskIds.UnionWith(a.CompletedDateTaskIds);
+                            foreach (var loc in a.InviteLocationList)
+                            {
+                                saved.InviteLocationCounts[loc.LocationId] = loc.InviteCnt;
+                                if (loc.ScenarioIds.Count > 0)
+                                    saved.InviteScenarioIds[loc.LocationId] = [.. loc.ScenarioIds];
+                            }
                             if (a.RedPointInfo != null)
                             {
                                 saved.ReadStage = a.RedPointInfo.ReadStage;
                                 saved.ReadIntelIds.UnionWith(a.RedPointInfo.ReadIntelIds);
                                 saved.ReadVoiceIds.UnionWith(a.RedPointInfo.ReadVoiceIds);
                                 saved.CompletedCoupleActionIds.UnionWith(a.RedPointInfo.CompletedCoupleActionIds);
+                                saved.ReadMemoirPhotoIds.UnionWith(a.RedPointInfo.ReadMemoirPhotos);
+                                saved.ReadMemoirEventIds.UnionWith(a.RedPointInfo.ReadMemoirEvents);
                             }
                             state.Affinities[a.CharUid] = saved;
                         }
@@ -457,6 +467,7 @@ public static class ReplayStateSeeder
                     {
                         seen.Add(pkt.CmdId);
                         var rsp = SC_Letter_All_Rsp.Parser.ParseFrom(pkt.Package.Body);
+                        state.LettersSeeded = true;
                         state.LetterPageOpened = rsp.HasOpenedPage;
                         foreach (var l in rsp.LetterDatas)
                         {

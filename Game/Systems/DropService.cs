@@ -37,6 +37,8 @@ public sealed class DropService
         _collectionDropsById = cDrops.Where(static r => r.CollectionDropID != 0).ToLookup(static r => r.CollectionDropID);
     }
 
+    public Func<GameplayContext, uint, long, EnmItemReason, bool>? TryGrantEquipment { get; set; }
+
     public void GrantItem(GameplayContext ctx, uint itemId, long count, EnmItemReason reason)
     {
         if (itemId == 0 || count <= 0) return;
@@ -46,7 +48,8 @@ public sealed class DropService
             return;
         }
         if (!_characters.UnlockItem(ctx, itemId, count, reason) &&
-            !_motives.TryGrant(ctx, itemId, count, reason))
+            !_motives.TryGrant(ctx, itemId, count, reason) &&
+            TryGrantEquipment?.Invoke(ctx, itemId, count, reason) != true)
         {
             ctx.Change(itemId, count, (int)reason);
         }

@@ -30,20 +30,36 @@ public sealed class GameplayService
         var time = clock ?? TimeProvider.System;
         var motiveService = motives ?? new MotiveService(tables, characters, time);
         var resolvedMail = mailOptions ?? new MailOptions();
+        var evaluator = new GlobalEventEvaluator(tables);
+        Evaluator = evaluator;
         ActivitySchedule = activitySchedule ?? new ActivityScheduleService(tables, time);
         GachaSchedule = gachaSchedule ?? new GachaScheduleService(tables, time);
-        Unlocks = new FeatureUnlockService(tables);
         Drops = new DropService(tables, characters, motiveService);
         Regions = new RegionProgressService(tables, Drops);
+        Unlocks = new FeatureUnlockService(tables, evaluator, Regions);
         Collections = new CollectionService(tables, Drops, time, Regions);
         Mails = new MailService(resolvedMail, Drops, time);
         Activities = new ActivityService(tables, Drops, time, ActivitySchedule);
-        Progression = new ProgressionSystemsService(tables, Drops, Regions, ActivitySchedule, time);
+        Expose = new ExposeService();
+        PatrolMonsters = new PatrolMonsterPositionCatalog(tables);
+        House = new HouseService(tables, Drops, evaluator, Regions, time);
+        Equipment = new EquipmentService(tables, Drops, motiveService);
+        Drops.TryGrantEquipment = Equipment.TryGrant;
+        Wanted = new WantedService();
+        Balatro = new BalatroService();
+        HorseRace = new HorseRaceService();
+        Coffee = new CoffeeService(tables);
+        SubModes = new SubModesService();
+        Progression = new ProgressionSystemsService(tables, Drops, Regions, ActivitySchedule, time, evaluator)
+        {
+            StartQuest = (ctx, key) => _quests.TryStartQuest(ctx, key)
+        };
         Gacha = new GachaService(tables, quests, characters, motiveService, GachaSchedule);
         _quests.OnStepOrQuestCompleted = (ctx, key, stepId, finished) =>
         {
             Collections.OnQuestProgress(ctx, key, stepId, finished);
             Regions.OnQuestProgress(ctx, key, stepId, finished);
+            Progression.OnQuestProgress(ctx, key, stepId, finished);
         };
         _quests.OnSavepointUnlockedOrSynced = Regions.OnSavepointTouched;
         Currencies = tables.Rows<P_MoneyTable>()
@@ -54,6 +70,7 @@ public sealed class GameplayService
     public QuestService Quests => _quests;
     public CharacterService Characters => _characters;
     public TeamService Teams => _teams;
+    public GlobalEventEvaluator Evaluator { get; }
     public FeatureUnlockService Unlocks { get; }
     public DropService Drops { get; }
     public RegionProgressService Regions { get; }
@@ -61,6 +78,15 @@ public sealed class GameplayService
     public MailService Mails { get; }
     public ActivityScheduleService ActivitySchedule { get; }
     public ActivityService Activities { get; }
+    public ExposeService Expose { get; }
+    public PatrolMonsterPositionCatalog PatrolMonsters { get; }
+    public HouseService House { get; }
+    public EquipmentService Equipment { get; }
+    public WantedService Wanted { get; }
+    public BalatroService Balatro { get; }
+    public HorseRaceService HorseRace { get; }
+    public CoffeeService Coffee { get; }
+    public SubModesService SubModes { get; }
     public ProgressionSystemsService Progression { get; }
     public GachaScheduleService GachaSchedule { get; }
     public GachaService Gacha { get; }
@@ -88,9 +114,16 @@ public sealed class GameplayService
         var mailsSeeded = Mails.EnsureStarterMails(state);
         var signInUpdated = Activities.EnsureDailySignIn(state);
         var regionsHealed = Regions.EnsureInitialized(state, player.Profile);
+        var affinityReset = Diagnostics.Replay.ReplayRngContext.Current == null && Progression.EnsureAffinityDailyReset(state);
         var unlockBaseline = write ? Unlocks.Capture(state) : null;
         var context = new GameplayContext(player, state, view, _tables, Unlocks, unlockBaseline);
         var result = handle(context);
+        if (write && !context.SessionOnly && Diagnostics.Replay.ReplayRngContext.Current == null)
+        {
+            Progression.SyncNewbieProgress(context);
+            Progression.SyncAchievements(context);
+            Progression.SyncLetters(context, push: true);
+        }
         if (Diagnostics.Replay.ReplayRngContext.Current?.TryTakePushedMails(out var pushedMails) == true)
         {
             foreach (var m in pushedMails)
@@ -120,7 +153,7 @@ public sealed class GameplayService
                 mailsSeeded = true;
             }
         }
-        if (initializing || genderHealed || mailsSeeded || signInUpdated || regionsHealed || (write && !context.SessionOnly))
+        if (initializing || genderHealed || mailsSeeded || signInUpdated || regionsHealed || affinityReset || (write && !context.SessionOnly))
             _store.SaveGameplay(view, state, context.Balances, context.Transition);
         context.CommitSession();
         return result;

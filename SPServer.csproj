@@ -36,6 +36,9 @@
     <None Include="config\server.json" />
     <None Include="config\starter-mails.json" />
     <None Include="config\monster-attributes.json" />
+    <None Include="config\functional-npc-positions.json" />
+    <None Include="config\patrol-monster-positions.json" />
+    <None Include="config\expose-defaults.json" />
     <None Include="config\activity-defaults.json" />
     <None Include="config\gacha-defaults.json" />
   </ItemGroup>
@@ -66,6 +69,12 @@
           Condition="Exists('config/starter-mails.json') And !Exists('$(TargetDir)config/starter-mails.json')" />
     <Copy SourceFiles="config/monster-attributes.json" DestinationFiles="$(TargetDir)config/monster-attributes.json"
           Condition="Exists('config/monster-attributes.json') And !Exists('$(TargetDir)config/monster-attributes.json')" />
+    <Copy SourceFiles="config/functional-npc-positions.json" DestinationFiles="$(TargetDir)config/functional-npc-positions.json"
+          Condition="Exists('config/functional-npc-positions.json') And !Exists('$(TargetDir)config/functional-npc-positions.json')" />
+    <Copy SourceFiles="config/patrol-monster-positions.json" DestinationFiles="$(TargetDir)config/patrol-monster-positions.json"
+          Condition="Exists('config/patrol-monster-positions.json') And !Exists('$(TargetDir)config/patrol-monster-positions.json')" />
+    <Copy SourceFiles="config/expose-defaults.json" DestinationFiles="$(TargetDir)config/expose-defaults.json"
+          Condition="Exists('config/expose-defaults.json') And !Exists('$(TargetDir)config/expose-defaults.json')" />
     <Copy SourceFiles="config/activity-defaults.json" DestinationFiles="$(TargetDir)config/activity-defaults.json"
           Condition="Exists('config/activity-defaults.json') And !Exists('$(TargetDir)config/activity-defaults.json')" />
     <Copy SourceFiles="config/gacha-defaults.json" DestinationFiles="$(TargetDir)config/gacha-defaults.json"
@@ -89,6 +98,12 @@
           Condition="Exists('config/starter-mails.json') And !Exists('$(PublishDir)config/starter-mails.json')" />
     <Copy SourceFiles="config/monster-attributes.json" DestinationFiles="$(PublishDir)config/monster-attributes.json"
           Condition="Exists('config/monster-attributes.json') And !Exists('$(PublishDir)config/monster-attributes.json')" />
+    <Copy SourceFiles="config/functional-npc-positions.json" DestinationFiles="$(PublishDir)config/functional-npc-positions.json"
+          Condition="Exists('config/functional-npc-positions.json') And !Exists('$(PublishDir)config/functional-npc-positions.json')" />
+    <Copy SourceFiles="config/patrol-monster-positions.json" DestinationFiles="$(PublishDir)config/patrol-monster-positions.json"
+          Condition="Exists('config/patrol-monster-positions.json') And !Exists('$(PublishDir)config/patrol-monster-positions.json')" />
+    <Copy SourceFiles="config/expose-defaults.json" DestinationFiles="$(PublishDir)config/expose-defaults.json"
+          Condition="Exists('config/expose-defaults.json') And !Exists('$(PublishDir)config/expose-defaults.json')" />
     <Copy SourceFiles="config/activity-defaults.json" DestinationFiles="$(PublishDir)config/activity-defaults.json"
           Condition="Exists('config/activity-defaults.json') And !Exists('$(PublishDir)config/activity-defaults.json')" />
     <Copy SourceFiles="config/gacha-defaults.json" DestinationFiles="$(PublishDir)config/gacha-defaults.json"

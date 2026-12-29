@@ -22,21 +22,29 @@ public sealed class ProgressionSystemsService
     private readonly RegionProgressService _regions;
     private readonly ActivityScheduleService _activitySchedule;
     private readonly TimeProvider _clock;
+    private readonly GlobalEventEvaluator _evaluator;
     private readonly uint _blindboxMoneyId;
     private readonly uint _activityUiFeatureId;
+    private readonly uint _dailyInviteLimit;
+    private readonly uint _dailyGiftTotalLimit;
+    private readonly Dictionary<uint, uint> _coupleActionMemoirPhoto = [];
+
+    public Func<GameplayContext, Quests.QuestKey, bool>? StartQuest { get; set; }
 
     public ProgressionSystemsService(
         ITableManager tables,
         DropService drops,
         RegionProgressService regions,
         ActivityScheduleService activitySchedule,
-        TimeProvider clock)
+        TimeProvider clock,
+        GlobalEventEvaluator? evaluator = null)
     {
         _tables = tables;
         _drops = drops;
         _regions = regions;
         _activitySchedule = activitySchedule;
         _clock = clock;
+        _evaluator = evaluator ?? new GlobalEventEvaluator(tables);
 
         var moneyId = DefaultBlindboxMoneyId;
         if (tables.TryGet("P_BlindBoxConstTable", out _))
@@ -55,6 +63,57 @@ public sealed class ProgressionSystemsService
         }
         _blindboxMoneyId = moneyId;
         _activityUiFeatureId = ResolveActivityUiFeatureId(tables);
+
+        uint inviteLimit = 3, giftTotal = 12;
+        if (tables.TryGet("P_AffinityCommon", out _))
+        {
+            foreach (var row in tables.Rows<P_AffinityCommon>())
+            {
+                if (row.Key == 1 && row.Value > 0) inviteLimit = row.Value;
+                else if (row.Key == 2 && row.Value > 0) giftTotal = row.Value;
+            }
+        }
+        _dailyInviteLimit = inviteLimit;
+        _dailyGiftTotalLimit = giftTotal;
+
+        if (tables.TryGet("P_AffinityInteractionReward", out _))
+        {
+            foreach (var row in tables.Rows<P_AffinityInteractionReward>())
+            {
+                if (row.CoupleActionID != 0 && row.MemoirPhotoID != 0)
+                    _coupleActionMemoirPhoto[row.CoupleActionID] = row.MemoirPhotoID;
+            }
+        }
+    }
+
+    public void OnQuestProgress(GameplayContext ctx, Quests.QuestKey key, ulong stepId, bool finished)
+    {
+        if (Diagnostics.Replay.ReplayRngContext.Current != null) return;
+        SyncNewbieProgress(ctx);
+        SyncAchievements(ctx);
+        SyncLetters(ctx, push: true);
+    }
+
+    public bool EnsureAffinityDailyReset(GameplayState state)
+    {
+        var day = (int)((_clock.GetUtcNow().ToUnixTimeSeconds() + 28800L) / 86400L);
+        if (state.LastAffinityResetDay == 0)
+        {
+            state.LastAffinityResetDay = day;
+            if (state.DailyInviteRemainingCnt == 0)
+                state.DailyInviteRemainingCnt = _dailyInviteLimit;
+            return true;
+        }
+        if (day <= state.LastAffinityResetDay) return false;
+        state.LastAffinityResetDay = day;
+        state.DailyInviteRemainingCnt = _dailyInviteLimit;
+        state.TotalRemainingDayGiftCnt = _dailyGiftTotalLimit;
+        foreach (var info in state.Affinities.Values)
+        {
+            info.RemainingDayGiftCnt = 3;
+            info.TotalCompanionDays++;
+        }
+        return true;
     }
 
     private static uint ResolveActivityUiFeatureId(ITableManager tables)
@@ -273,20 +332,41 @@ public sealed class ProgressionSystemsService
         return new SC_Newbie_Claim_Stage_Reward_Response { Result = 0, StageId = req.StageId };
     }
 
-    private static ulong EvaluateNewbieProgress(GameplayState state, P_NewbieTable row)
+    public void SyncNewbieProgress(GameplayContext ctx)
+    {
+        if (!_tables.TryGet("P_NewbieTable", out _)) return;
+        var state = ctx.State;
+        var updated = new List<NewbieInfo>();
+        foreach (var row in _tables.Rows<P_NewbieTable>().OrderBy(static r => r.ID))
+        {
+            var prev = state.NewbieProgress.GetValueOrDefault(row.ID);
+            var cur = EvaluateNewbieProgress(state, row);
+            if (cur == prev) continue;
+            state.NewbieProgress[row.ID] = cur;
+            var rewarded = state.ClaimedNewbieIds.Contains(row.ID);
+            var finished = rewarded || row.NeedCount == 0 || cur >= row.NeedCount;
+            updated.Add(new NewbieInfo
+            {
+                NewbieId = row.ID,
+                Progress = rewarded ? Math.Max(cur, row.NeedCount) : cur,
+                IsFinish = finished,
+                IsReward = rewarded
+            });
+        }
+        if (updated.Count > 0)
+        {
+            ctx.Notify(Cmd.ScNewbieProgressUpdateNtf, new SC_Newbie_Progress_Update_Ntf
+            {
+                Newbies = { updated }
+            });
+        }
+    }
+
+    private ulong EvaluateNewbieProgress(GameplayState state, P_NewbieTable row)
     {
         var saved = state.NewbieProgress.GetValueOrDefault(row.ID);
-        ulong computed = row.SubType switch
-        {
-            1 => row.Args.Count > 0 && uint.TryParse(row.Args[0].ToStringUtf8(), out var lv)
-                ? (state.TeamLevel >= lv ? 1UL : 0UL)
-                : state.TeamLevel,
-            27 => row.Args.Count > 0 && ulong.TryParse(row.Args[0].ToStringUtf8(), out var tpId)
-                ? (state.UnlockedTeleports.Contains(tpId) ? 1UL : 0UL)
-                : (ulong)state.UnlockedTeleports.Count,
-            29 => (ulong)state.Characters.Owned.Count,
-            _ => 0UL
-        };
+        var args = row.Args.Select(static a => a.ToStringUtf8()).ToArray();
+        var (computed, _) = _evaluator.Evaluate(state, _regions, row.SubType, args, row.NeedCount);
         var max = Math.Max(saved, computed);
         return row.NeedCount > 0 ? Math.Min(max, row.NeedCount) : max;
     }
@@ -314,6 +394,17 @@ public sealed class ProgressionSystemsService
             }
         }
 
+        var selectRewards = new CSDungeonsSelectReward();
+        foreach (var (id, sel) in ctx.State.DungeonRewardSelections.OrderBy(static x => x.Key))
+        {
+            selectRewards.List.Add(new CSOneDungeonsSelectReward
+            {
+                DungeonsId = id,
+                SelectDropId = sel.SelectDropId,
+                ContinuousTimes = Math.Max(1u, sel.ContinuousTimes)
+            });
+        }
+
         return new SC_Dungeons_Full_Data
         {
             Data = new CSDungeonsData
@@ -322,14 +413,20 @@ public sealed class ProgressionSystemsService
                 HordeData = new CSHordeData(),
                 WaitRewardData = new CSDungeonsWaitReward(),
                 GroupStateData = groups,
-                SelectRewardData = new CSDungeonsSelectReward()
+                SelectRewardData = selectRewards
             }
         };
     }
 
     public SC_Dungeons_Group_Unlock_Rsp UnlockDungeonGroup(GameplayContext ctx, CS_Dungeons_Group_Unlock_Req req)
     {
-        ctx.State.UnlockedDungeonGroups.Add(req.DungeonsGroupId);
+        if (ctx.State.UnlockedDungeonGroups.Add(req.DungeonsGroupId))
+        {
+            ctx.Notify(Cmd.ScDungeonsGroupActivateNtf, new SC_Dungeons_Group_Activate_Ntf
+            {
+                DungeonsGroupId = req.DungeonsGroupId
+            });
+        }
         return new SC_Dungeons_Group_Unlock_Rsp { Result = 0, DungeonsGroupId = req.DungeonsGroupId };
     }
 
@@ -347,11 +444,130 @@ public sealed class ProgressionSystemsService
         };
     }
 
+    public SC_Dungeons_Enter_Already EnterDungeonAlready(GameplayContext ctx)
+    {
+        var rsp = new SC_Dungeons_Enter_Already
+        {
+            Result = 0,
+            CurSystem = ctx.State.ActiveDungeonId != 0
+                ? EnmDungeonsSystemType.EstDungeons
+                : (ctx.State.CurAbyssId != 0 ? EnmDungeonsSystemType.EstAbyss : EnmDungeonsSystemType.EstInvalid)
+        };
+        if (ctx.State.ActiveDungeonId != 0)
+        {
+            rsp.DungeonsInfo = new DungeonsCurrentData
+            {
+                DungeonsId = (uint)ctx.State.ActiveDungeonId,
+                ContinuousTimes = Math.Max(1u, ctx.State.ActiveDungeonContinuousTimes)
+            };
+        }
+        return rsp;
+    }
+
+    public SC_Dungeons_Current_Data UpdateDungeonCurrentData(GameplayContext ctx, CS_Dungeons_Current_Data req)
+    {
+        if (req.Info != null)
+        {
+            ctx.State.ActiveDungeonId = req.Info.DungeonsId;
+            if (req.Info.ContinuousTimes > 0)
+                ctx.State.ActiveDungeonContinuousTimes = req.Info.ContinuousTimes;
+        }
+        return new SC_Dungeons_Current_Data
+        {
+            Result = 0,
+            Info = req.Info ?? new DungeonsCurrentData()
+        };
+    }
+
+    public SC_Dungeons_Replay ReplayDungeon(GameplayContext ctx, CS_Dungeons_Replay req)
+    {
+        if (req.DungeonsId != 0) ctx.State.ActiveDungeonId = req.DungeonsId;
+        return new SC_Dungeons_Replay
+        {
+            Result = 0,
+            DungeonsId = req.DungeonsId,
+            PlayId = (ulong)_clock.GetUtcNow().ToUnixTimeMilliseconds()
+        };
+    }
+
+    public SC_Dungeons_Select_Reward_Rsp SelectDungeonReward(GameplayContext ctx, CS_Dungeons_Select_Reward_Req req)
+    {
+        var times = Math.Max(1u, req.ContinuousTimes);
+        ctx.State.DungeonRewardSelections[req.DungeonsId] = new SavedDungeonRewardSelection
+        {
+            SelectDropId = req.SelectDropId,
+            ContinuousTimes = times
+        };
+        ctx.State.ActiveDungeonRewardDropId = req.SelectDropId;
+        ctx.State.ActiveDungeonContinuousTimes = times;
+        return new SC_Dungeons_Select_Reward_Rsp
+        {
+            Result = 0,
+            DungeonsId = req.DungeonsId,
+            SelectDropId = req.SelectDropId,
+            ContinuousTimes = times
+        };
+    }
+
+    public SC_Dungeons_Sweep_Rsp SweepDungeon(GameplayContext ctx, CS_Dungeons_Sweep_Req req)
+    {
+        if (!_tables.TryGet<P_RepeatableDungeonsTable>(req.DungeonsId, out var dungeon))
+            throw new RuleViolation(EnmTextCode.EnmTextParamNotValid);
+        var count = Math.Max(1u, req.Count);
+        uint vitalityCost = 0;
+        if (_tables.TryGet<P_DungeonsTypeTable>(dungeon.DungeonTypeID, out var dtype))
+            vitalityCost = dtype.VitalityCost;
+        var totalCost = vitalityCost * count;
+        if (totalCost > 0)
+        {
+            var curStamina = ctx.State.Stamina ?? MaxStamina();
+            var nextStamina = curStamina >= totalCost ? curStamina - totalCost : 0u;
+            ctx.State.Stamina = nextStamina;
+            ctx.State.TotalStaminaSpent += curStamina - nextStamina;
+            ctx.NotifyBefore(Cmd.ScPlayerAttrUpdateNtf, new SC_PlayerAttr_Update_Ntf
+            {
+                UpdateAttrs =
+                {
+                    new PlayerAttr { AttrType = (int)PlayerAttrType.EnmPlayerAttrStaminaCur, ValueUint32 = nextStamina },
+                    new PlayerAttr { AttrType = (int)PlayerAttrType.EnmPlayerAttrStaminaFulltime, ValueInt64 = ctx.State.StaminaFullTime }
+                }
+            });
+        }
+        ctx.State.DungeonPassCounts[req.DungeonsId] =
+            ctx.State.DungeonPassCounts.GetValueOrDefault(req.DungeonsId) + count;
+        var dropIds = ctx.State.DungeonRewardSelections.TryGetValue(req.DungeonsId, out var sel) &&
+                      sel.SelectDropId != 0 && dungeon.RewardDrop.Contains(sel.SelectDropId)
+            ? new[] { sel.SelectDropId }
+            : dungeon.RewardDrop.ToArray();
+        var granted = new Dictionary<uint, uint>();
+        for (var i = 0; i < count; i++)
+        {
+            foreach (var dropId in dropIds)
+            {
+                foreach (var (itemId, itemCount) in _drops.ResolveDrop(dropId))
+                {
+                    _drops.GrantItem(ctx, itemId, itemCount, EnmItemReason.EnmItemChangeDungeonsEnd);
+                    granted[itemId] = granted.GetValueOrDefault(itemId) + itemCount;
+                }
+            }
+        }
+        var rsp = new SC_Dungeons_Sweep_Rsp { Result = 0, DungeonsId = req.DungeonsId };
+        foreach (var (itemId, itemCount) in granted)
+            rsp.RewardList.Add(new CmdItem { ItemId = itemId, ItemNum = itemCount });
+        return rsp;
+    }
+
     public SC_Dungeons_Finish FinishDungeon(GameplayContext ctx, CS_Dungeons_Finish req)
     {
         if (req.Victory && req.DungeonsId != 0)
-            ctx.State.DungeonPassCounts[req.DungeonsId] =
-                ctx.State.DungeonPassCounts.GetValueOrDefault(req.DungeonsId) + 1;
+        {
+            var nextCount = ctx.State.DungeonPassCounts.GetValueOrDefault(req.DungeonsId) + 1;
+            ctx.State.DungeonPassCounts[req.DungeonsId] = nextCount;
+            ctx.Notify(Cmd.ScDungeonsDataNtf, new SC_Dungeons_Data_Ntf
+            {
+                FinishCount = { new CSOneDungeonsFinishData { Id = req.DungeonsId, Count = nextCount } }
+            });
+        }
 
         var rsp = new SC_Dungeons_Finish
         {
@@ -395,6 +611,7 @@ public sealed class ProgressionSystemsService
             var curStamina = ctx.State.Stamina ?? MaxStamina();
             var nextStamina = curStamina >= totalCost ? curStamina - totalCost : 0u;
             ctx.State.Stamina = nextStamina;
+            ctx.State.TotalStaminaSpent += curStamina - nextStamina;
             ctx.NotifyBefore(Cmd.ScPlayerAttrUpdateNtf, new SC_PlayerAttr_Update_Ntf
             {
                 UpdateAttrs =
@@ -439,6 +656,30 @@ public sealed class ProgressionSystemsService
     // Achievements (20450, 20452)
     // -------------------------------------------------------------------------
 
+    public void SyncAchievements(GameplayContext ctx)
+    {
+        if (!_tables.TryGet("P_AchievementTable", out _)) return;
+        var now = NowUnix();
+        foreach (var row in _tables.Rows<P_AchievementTable>())
+        {
+            var prev = ctx.State.AchievementProgress.GetValueOrDefault(row.ID);
+            var args = row.Args.Select(static a => a.ToStringUtf8()).ToArray();
+            var (computed, _) = _evaluator.Evaluate(ctx.State, _regions, row.SubType, args, row.NeedCount);
+            var next = row.NeedCount > 0 ? Math.Min(Math.Max(prev, computed), row.NeedCount) : Math.Max(prev, computed);
+            if (next <= prev) continue;
+            ctx.State.AchievementProgress[row.ID] = next;
+            if ((row.NeedCount == 0 || prev < row.NeedCount) && (row.NeedCount == 0 || next >= row.NeedCount))
+            {
+                ctx.Notify(Cmd.ScAchievementCompleteNotify, new SC_Achievement_Complete_Notify
+                {
+                    AchievementId = row.ID,
+                    Progress = next,
+                    FinishTime = now
+                });
+            }
+        }
+    }
+
     public SC_Achievement_Query QueryAchievements(GameplayContext ctx)
     {
         var data = new AchievementData();
@@ -446,7 +687,10 @@ public sealed class ProgressionSystemsService
         {
             foreach (var row in _tables.Rows<P_AchievementTable>().OrderBy(static r => r.ID))
             {
-                var progress = ctx.State.AchievementProgress.GetValueOrDefault(row.ID);
+                var saved = ctx.State.AchievementProgress.GetValueOrDefault(row.ID);
+                var args = row.Args.Select(static a => a.ToStringUtf8()).ToArray();
+                var (computed, _) = _evaluator.Evaluate(ctx.State, _regions, row.SubType, args, row.NeedCount);
+                var progress = row.NeedCount > 0 ? Math.Min(Math.Max(saved, computed), row.NeedCount) : Math.Max(saved, computed);
                 var claimed = ctx.State.ClaimedAchievements.Contains(row.ID);
                 if (claimed) progress = Math.Max(progress, row.NeedCount);
                 data.AchievementList.Add(new Achievement
@@ -495,8 +739,12 @@ public sealed class ProgressionSystemsService
         {
             foreach (var row in _tables.Rows<P_DailyMissionTable>().OrderBy(static r => r.ID))
             {
-                var progress = ctx.State.DailyMissionProgress.GetValueOrDefault(row.ID);
+                var saved = ctx.State.DailyMissionProgress.GetValueOrDefault(row.ID);
+                var args = row.Args.Select(static a => a.ToStringUtf8()).ToArray();
+                var (computed, _) = _evaluator.Evaluate(ctx.State, _regions, row.SubType, args, row.NeedCount);
+                var progress = (uint)Math.Min(Math.Max(saved, computed), uint.MaxValue);
                 if (row.ID == 1 && progress == 0) progress = 1;
+                if (row.NeedCount > 0) progress = (uint)Math.Min(progress, row.NeedCount);
                 var claimed = ctx.State.ClaimedDailyMissions.Contains(row.ID);
                 if (claimed) progress = Math.Max(progress, (uint)Math.Min(row.NeedCount, uint.MaxValue));
                 list.MissionItems.Add(new DailyMissionItem
@@ -608,27 +856,41 @@ public sealed class ProgressionSystemsService
             EnsureAffinity(state, ch.InstId);
     }
 
-    private static AffinityInfo ToProtoAffinity(ulong charUid, SavedAffinityInfo saved) => new()
+    private static AffinityInfo ToProtoAffinity(ulong charUid, SavedAffinityInfo saved)
     {
-        CharUid = charUid,
-        Level = saved.Level,
-        Exp = saved.Exp,
-        AssistantPos = saved.AssistantPos,
-        RemainingDayGiftCnt = saved.RemainingDayGiftCnt,
-        RemainingExtraDayGiftCnt = saved.RemainingExtraDayGiftCnt,
-        ClaimedRewardLevel = saved.ClaimedRewardLevel,
-        TotalCompanionDays = saved.TotalCompanionDays,
-        TotalGiftCount = saved.TotalGiftCount,
-        CoverPhotoId = saved.CoverPhotoId,
-        UnlockedMemoirPhotos = { saved.UnlockedMemoirPhotos.Order() },
-        RedPointInfo = new AffinityRedPointInfo
+        var proto = new AffinityInfo
         {
-            ReadStage = saved.ReadStage,
-            ReadIntelIds = { saved.ReadIntelIds.Order() },
-            ReadVoiceIds = { saved.ReadVoiceIds.Order() },
-            CompletedCoupleActionIds = { saved.CompletedCoupleActionIds.Order() }
+            CharUid = charUid,
+            Level = saved.Level,
+            Exp = saved.Exp,
+            AssistantPos = saved.AssistantPos,
+            RemainingDayGiftCnt = saved.RemainingDayGiftCnt,
+            RemainingExtraDayGiftCnt = saved.RemainingExtraDayGiftCnt,
+            ClaimedRewardLevel = saved.ClaimedRewardLevel,
+            TotalCompanionDays = saved.TotalCompanionDays,
+            TotalGiftCount = saved.TotalGiftCount,
+            CoverPhotoId = saved.CoverPhotoId,
+            UnlockedMemoirPhotos = { saved.UnlockedMemoirPhotos.Order() },
+            CompletedDateTaskIds = { saved.CompletedDateTaskIds.Order() },
+            RedPointInfo = new AffinityRedPointInfo
+            {
+                ReadStage = saved.ReadStage,
+                ReadIntelIds = { saved.ReadIntelIds.Order() },
+                ReadVoiceIds = { saved.ReadVoiceIds.Order() },
+                CompletedCoupleActionIds = { saved.CompletedCoupleActionIds.Order() },
+                ReadMemoirPhotos = { saved.ReadMemoirPhotoIds.Order() },
+                ReadMemoirEvents = { saved.ReadMemoirEventIds.Order() }
+            }
+        };
+        foreach (var (locId, cnt) in saved.InviteLocationCounts.OrderBy(static x => x.Key))
+        {
+            var loc = new AffinityInviteLocationInfo { LocationId = locId, InviteCnt = cnt };
+            if (saved.InviteScenarioIds.TryGetValue(locId, out var scenarios))
+                loc.ScenarioIds.Add(scenarios);
+            proto.InviteLocationList.Add(loc);
         }
-    };
+        return proto;
+    }
 
     private void AddAffinityExp(GameplayState state, ulong charUid, SavedAffinityInfo info, uint addExp)
     {
@@ -653,7 +915,7 @@ public sealed class ProgressionSystemsService
         var rsp = new SC_Res_Affinity_Info
         {
             TotalRemainingDayGiftCnt = ctx.State.TotalRemainingDayGiftCnt,
-            DailyInviteRemainingCnt = 2
+            DailyInviteRemainingCnt = ctx.State.DailyInviteRemainingCnt
         };
         foreach (var (uid, saved) in ctx.State.Affinities)
             rsp.AffinityList.Add(ToProtoAffinity(uid, saved));
@@ -788,6 +1050,8 @@ public sealed class ProgressionSystemsService
         var info = EnsureAffinity(ctx.State, req.CharUid);
         if (info.CompletedCoupleActionIds.Add(req.CoupleActionId))
             AddAffinityExp(ctx.State, req.CharUid, info, 10);
+        if (_coupleActionMemoirPhoto.TryGetValue(req.CoupleActionId, out var photoId) && photoId != 0)
+            info.UnlockedMemoirPhotos.Add(photoId);
         var proto = ToProtoAffinity(req.CharUid, info);
         ctx.NotifyBefore(Cmd.ScAffinityUpdateNtf, new SC_Affinity_Update_Ntf
         {
@@ -797,13 +1061,135 @@ public sealed class ProgressionSystemsService
         ctx.NotifyBefore(Cmd.ScAffinityInfoUpdateNtf, new SC_Affinity_Info_Update_Ntf
         {
             AffinityList = { proto },
-            TotalRemainingDayGiftCnt = ctx.State.TotalRemainingDayGiftCnt
+            TotalRemainingDayGiftCnt = ctx.State.TotalRemainingDayGiftCnt,
+            DailyInviteRemainingCnt = ctx.State.DailyInviteRemainingCnt
         });
         return new SC_Res_Affinity_Couple_Action
         {
             Result = 0,
             CharUid = req.CharUid,
             CoupleActionId = req.CoupleActionId
+        };
+    }
+
+    public SC_Res_Affinity_Invite_Start StartAffinityInvite(GameplayContext ctx, CS_Req_Affinity_Invite_Start req)
+    {
+        if (!ctx.State.Characters.Owned.ContainsKey(req.CharUid))
+            throw new RuleViolation(EnmTextCode.EnmTextCharacterNotExist);
+        var info = EnsureAffinity(ctx.State, req.CharUid);
+        if (ctx.State.DailyInviteRemainingCnt > 0)
+            ctx.State.DailyInviteRemainingCnt--;
+        var nextCnt = info.InviteLocationCounts.GetValueOrDefault(req.LocationId) + 1;
+        info.InviteLocationCounts[req.LocationId] = nextCnt;
+        if (req.ScenarioId != 0)
+        {
+            if (!info.InviteScenarioIds.TryGetValue(req.LocationId, out var scenarios))
+                info.InviteScenarioIds[req.LocationId] = scenarios = [];
+            if (!scenarios.Contains(req.ScenarioId))
+                scenarios.Add(req.ScenarioId);
+        }
+        ctx.Notify(Cmd.ScAffinityInfoUpdateNtf, new SC_Affinity_Info_Update_Ntf
+        {
+            AffinityList = { ToProtoAffinity(req.CharUid, info) },
+            TotalRemainingDayGiftCnt = ctx.State.TotalRemainingDayGiftCnt,
+            DailyInviteRemainingCnt = ctx.State.DailyInviteRemainingCnt
+        });
+        return new SC_Res_Affinity_Invite_Start
+        {
+            Result = 0,
+            CharUid = req.CharUid,
+            LocationId = req.LocationId,
+            InviteCnt = nextCnt,
+            DailyInviteRemainingCnt = ctx.State.DailyInviteRemainingCnt
+        };
+    }
+
+    public SC_Res_Affinity_Accept_Date_Task AcceptAffinityDateTask(GameplayContext ctx, CS_Req_Affinity_Accept_Date_Task req)
+    {
+        uint dateTaskId = 0;
+        if (_tables.TryGet<P_AffinityInteractionReward>(req.Id, out var row) && row.DateTaskID.Count > 0)
+        {
+            dateTaskId = row.DateTaskID[0];
+            StartQuest?.Invoke(ctx, new Quests.QuestKey(1, dateTaskId));
+            var ch = ctx.State.Characters.Owned.Values.FirstOrDefault(c => c.CharacterId == row.CharacterID);
+            if (ch != null)
+            {
+                var info = EnsureAffinity(ctx.State, ch.InstId);
+                if (row.TaskMemoirPhotoID != 0)
+                    info.UnlockedMemoirPhotos.Add(row.TaskMemoirPhotoID);
+            }
+        }
+        return new SC_Res_Affinity_Accept_Date_Task
+        {
+            Result = 0,
+            Id = req.Id,
+            DateTaskId = dateTaskId
+        };
+    }
+
+    public SC_Res_Affinity_Read_Voice AffinityReadVoice(GameplayContext ctx, CS_Req_Affinity_Read_Voice req)
+    {
+        var info = EnsureAffinity(ctx.State, req.CharUid);
+        foreach (var id in req.VoiceIds) info.ReadVoiceIds.Add(id);
+        return new SC_Res_Affinity_Read_Voice
+        {
+            Result = 0,
+            CharUid = req.CharUid,
+            ReadVoiceIds = { req.VoiceIds }
+        };
+    }
+
+    public SC_Res_Affinity_Read_Memoir_Photo AffinityReadMemoirPhoto(GameplayContext ctx, CS_Req_Affinity_Read_Memoir_Photo req)
+    {
+        var info = EnsureAffinity(ctx.State, req.CharUid);
+        foreach (var id in req.MemoirPhotoIds) info.ReadMemoirPhotoIds.Add(id);
+        return new SC_Res_Affinity_Read_Memoir_Photo
+        {
+            Result = 0,
+            CharUid = req.CharUid,
+            ReadMemoirPhotos = { req.MemoirPhotoIds }
+        };
+    }
+
+    public SC_Res_Affinity_Set_Cover_Photo AffinitySetCoverPhoto(GameplayContext ctx, CS_Req_Affinity_Set_Cover_Photo req)
+    {
+        var info = EnsureAffinity(ctx.State, req.CharUid);
+        info.CoverPhotoId = req.MemoirPhotoId;
+        return new SC_Res_Affinity_Set_Cover_Photo
+        {
+            Result = 0,
+            CharUid = req.CharUid,
+            MemoirPhotoId = req.MemoirPhotoId
+        };
+    }
+
+    public SC_Res_Affinity_Read_Memoir_Event AffinityReadMemoirEvent(GameplayContext ctx, CS_Req_Affinity_Read_Memoir_Event req)
+    {
+        var info = EnsureAffinity(ctx.State, req.CharUid);
+        foreach (var id in req.Ids)
+        {
+            info.ReadMemoirEventIds.Add(id);
+            var ev = ctx.State.MemoirEvents.FirstOrDefault(e => e.CharUid == req.CharUid && e.Id == id);
+            if (ev != null) ev.IsRead = true;
+        }
+        return new SC_Res_Affinity_Read_Memoir_Event
+        {
+            Result = 0,
+            CharUid = req.CharUid,
+            ReadIds = { req.Ids }
+        };
+    }
+
+    public SC_Res_Affinity_Memoir_Favorite AffinityMemoirFavorite(GameplayContext ctx, CS_Req_Affinity_Memoir_Favorite req)
+    {
+        var ev = ctx.State.MemoirEvents.FirstOrDefault(e => e.CharUid == req.CharUid && e.Id == req.Id);
+        if (ev != null) ev.IsFavorite = req.IsFavorite;
+        return new SC_Res_Affinity_Memoir_Favorite
+        {
+            Result = 0,
+            CharUid = req.CharUid,
+            Id = req.Id,
+            IsFavorite = req.IsFavorite
         };
     }
 
@@ -817,7 +1203,7 @@ public sealed class ProgressionSystemsService
             {
                 AffinityList = { ToProtoAffinity(req.CharUid, info) },
                 TotalRemainingDayGiftCnt = ctx.State.TotalRemainingDayGiftCnt,
-                DailyInviteRemainingCnt = 2
+                DailyInviteRemainingCnt = ctx.State.DailyInviteRemainingCnt
             });
         }
         return new SC_Res_Affinity_Read_Stage { Result = 0, CharUid = req.CharUid, ReadStage = req.ReadStage };
@@ -831,7 +1217,7 @@ public sealed class ProgressionSystemsService
         {
             AffinityList = { ToProtoAffinity(req.CharUid, info) },
             TotalRemainingDayGiftCnt = ctx.State.TotalRemainingDayGiftCnt,
-            DailyInviteRemainingCnt = 2
+            DailyInviteRemainingCnt = ctx.State.DailyInviteRemainingCnt
         });
         return new SC_Res_Affinity_Read_Intel
         {
@@ -897,8 +1283,62 @@ public sealed class ProgressionSystemsService
         return data;
     }
 
+    public void SyncLetters(GameplayContext ctx, bool push)
+    {
+        if (!_tables.TryGet("P_Letters", out _)) return;
+        var state = ctx.State;
+        var now = NowUnix();
+        var added = new List<SavedLetter>();
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var cfg in _tables.Rows<P_Letters>().OrderBy(static r => r.ID))
+            {
+                if (state.Letters.ContainsKey(cfg.ID)) continue;
+                var satisfied = cfg.Event switch
+                {
+                    3 => cfg.TriggerIntArgs.Count >= 2
+                        ? state.Quests.Finished.Contains(new((uint)cfg.TriggerIntArgs[0], (uint)cfg.TriggerIntArgs[1]))
+                        : cfg.TriggerIntArgs.Count == 1 && state.Quests.Finished.Any(k => k.Id == (uint)cfg.TriggerIntArgs[0]),
+                    4 => cfg.TriggerIntArgs.Count >= 1 && _evaluator.IsStepCompleted(state, (ulong)cfg.TriggerIntArgs[0]),
+                    5 => cfg.TriggerIntArgs.Count >= 2 &&
+                         state.Characters.Owned.Values.Any(c =>
+                             c.CharacterId == (uint)cfg.TriggerIntArgs[0] &&
+                             state.Affinities.TryGetValue(c.InstId, out var a) &&
+                             a.Level >= (uint)cfg.TriggerIntArgs[1]),
+                    6 => cfg.TriggerIntArgs.Count >= 1 && state.TeamLevel >= (uint)cfg.TriggerIntArgs[0],
+                    8 => cfg.TriggerIntArgs.Count >= 2 &&
+                         state.Letters.TryGetValue((uint)cfg.TriggerIntArgs[0], out var prev) &&
+                         prev.State >= (int)EnmLetterState.Replied &&
+                         prev.OptionId == (uint)cfg.TriggerIntArgs[1],
+                    _ => false
+                };
+                if (!satisfied) continue;
+                var letter = new SavedLetter
+                {
+                    Id = cfg.ID,
+                    State = (int)EnmLetterState.Unread,
+                    RecvTime = now
+                };
+                state.Letters[cfg.ID] = letter;
+                added.Add(letter);
+                changed = true;
+            }
+        } while (changed);
+
+        state.LettersSeeded = true;
+        if (push && added.Count > 0)
+        {
+            foreach (var letter in added)
+                ctx.Notify(Cmd.ScLetterRecvNtf, new SC_Letter_Recv_Ntf { LetterData = ToProtoLetter(letter) });
+        }
+    }
+
     public SC_Letter_All_Rsp GetLetters(GameplayContext ctx)
     {
+        if (!ctx.State.LettersSeeded)
+            SyncLetters(ctx, push: false);
         var rsp = new SC_Letter_All_Rsp { HasOpenedPage = ctx.State.LetterPageOpened };
         foreach (var letter in ctx.State.Letters.Values.OrderBy(static l => l.Id))
             rsp.LetterDatas.Add(ToProtoLetter(letter));
@@ -929,6 +1369,20 @@ public sealed class ProgressionSystemsService
         return new SC_Letter_Read_Rsp { Result = 0, LetterId = req.LetterId };
     }
 
+    public SC_Letter_Get_Reward_Rsp ClaimLetterReward(GameplayContext ctx, CS_Letter_Get_Reward_Req req)
+    {
+        var letter = EnsureLetter(ctx.State, req.LetterId);
+        if (!letter.IsRewarded && _tables.TryGet<P_Letters>(req.LetterId, out var cfg) && cfg.Reward.Count > 0)
+        {
+            var rewards = ParseItemPairs(cfg.Reward);
+            foreach (var (itemId, count) in rewards)
+                _drops.GrantItem(ctx, itemId, count, EnmItemReason.EnmItemChangeLetterReward);
+            DropService.PushAwardShow(ctx, rewards, EnmItemReason.EnmItemChangeLetterReward);
+            letter.IsRewarded = true;
+        }
+        return new SC_Letter_Get_Reward_Rsp { Result = 0, LetterId = req.LetterId };
+    }
+
     public SC_Letter_Reply_Rsp ReplyLetter(GameplayContext ctx, CS_Letter_Reply_Req req)
     {
         var letter = EnsureLetter(ctx.State, req.LetterId);
@@ -944,14 +1398,40 @@ public sealed class ProgressionSystemsService
         letter.ReplyTime = now;
         letter.OptionId = req.OptionId;
         letter.State = (int)EnmLetterState.Replied;
-        if (!letter.IsRewarded && _tables.TryGet<P_Letters>(req.LetterId, out var cfg) && cfg.Reward.Count > 0)
+        if (_tables.TryGet<P_Letters>(req.LetterId, out var cfg))
         {
-            var rewards = ParseItemPairs(cfg.Reward);
-            foreach (var (itemId, count) in rewards)
-                _drops.GrantItem(ctx, itemId, count, EnmItemReason.EnmItemChangeLetterReward);
-            DropService.PushAwardShow(ctx, rewards, EnmItemReason.EnmItemChangeLetterReward);
-            letter.IsRewarded = true;
+            if (cfg.ReplyTemp != 0 && _tables.TryGet("P_Letter_ReplyContent", out _))
+            {
+                var opt = _tables.Rows<P_Letter_ReplyContent>()
+                    .FirstOrDefault(r => r.TempId == cfg.ReplyTemp && r.OptionId == req.OptionId);
+                if (opt != null)
+                {
+                    if (opt.Event == 1 && opt.TriggerIntArgs.Count >= 1)
+                    {
+                        var targetCharId = opt.TriggerIntArgs[0];
+                        var ch = ctx.State.Characters.Owned.Values.FirstOrDefault(c => c.CharacterId == targetCharId);
+                        if (ch != null)
+                        {
+                            var aff = EnsureAffinity(ctx.State, ch.InstId);
+                            AddAffinityExp(ctx.State, ch.InstId, aff, 100);
+                        }
+                    }
+                    else if (opt.Event == 2 && opt.TriggerIntArgs.Count >= 2)
+                    {
+                        StartQuest?.Invoke(ctx, new Quests.QuestKey(opt.TriggerIntArgs[0], opt.TriggerIntArgs[1]));
+                    }
+                }
+            }
+            if (!letter.IsRewarded && cfg.Reward.Count > 0)
+            {
+                var rewards = ParseItemPairs(cfg.Reward);
+                foreach (var (itemId, count) in rewards)
+                    _drops.GrantItem(ctx, itemId, count, EnmItemReason.EnmItemChangeLetterReward);
+                DropService.PushAwardShow(ctx, rewards, EnmItemReason.EnmItemChangeLetterReward);
+                letter.IsRewarded = true;
+            }
         }
+        SyncLetters(ctx, push: true);
         return new SC_Letter_Reply_Rsp
         {
             Result = 0,
@@ -1219,14 +1699,20 @@ public sealed class ProgressionSystemsService
                     JumpId = row.TryGet<uint>("JumpID", out var jid) ? jid : 0u,
                     SortWeight = row.TryGet<uint>("SortWeight", out var sw) ? sw : 0u
                 };
+                var args = new List<string>();
                 if (row.Has("Args"))
                     foreach (var arg in row.GetTextList("Args"))
+                    {
                         cfg.Args.Add(ByteString.CopyFromUtf8(arg));
+                        args.Add(arg);
+                    }
                 var claimed = bmc.ClaimedEventIds.Contains(id);
+                var (evalProg, _) = _evaluator.Evaluate(state, _regions, (int)cfg.SubType, args, needCount);
+                var prog = claimed ? needCount : (uint)Math.Min(evalProg, needCount > 0 ? needCount : uint.MaxValue);
                 data.Events.Add(new BigMonthCardEvent
                 {
                     Cfg = cfg,
-                    Progress = claimed ? needCount : 0u,
+                    Progress = prog,
                     Claimed = claimed
                 });
             }
