@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Silver Palace · 服务器管理</title>
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/logs.css">
+<script src="/logs.js" defer></script>
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div id="shell">
+  <aside>
+    <div class="brand"><span class="brand-icon">S</span><div>SILVER PALACE<small>服务器管理中心</small></div></div>
+    <nav id="nav" aria-label="管理菜单"></nav>
+    <div class="sidebar-foot"><span id="version">—</span></div>
+  </aside>
+  <main>
+    <header>
+      <h1 id="page-title">概览</h1>
+      <div class="header-status">
+        <span id="online-badge" class="pill">在线 —</span>
+        <span id="connection" class="pill">连接中</span>
+        <select id="theme" aria-label="界面主题"></select>
+      </div>
+    </header>
+    <div id="page"></div>
+  </main>
+</div>
+<div id="drawer" hidden>
+  <div class="drawer-backdrop" id="drawer-backdrop"></div>
+  <section class="drawer-panel" id="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-head"><h2 id="drawer-title"></h2><button id="drawer-close" class="quiet close" type="button" aria-label="关闭">×</button></div>
+    <div id="drawer-body"></div>
+  </section>
+</div>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

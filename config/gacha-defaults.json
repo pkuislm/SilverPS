@@ -1,0 +1,37 @@
+{
+  "permanentStart": "2026-12-14 04:00:00",
+  "unlistedLimited": {
+    "enabled": false,
+    "start": "2027-01-04 04:00:00",
+    "end": "2027-01-25 05:59:59"
+  },
+  "defaultTypeRule": {
+    "currencyId": 21100001,
+    "singleCost": 1,
+    "multCost": 10,
+    "maxDrawCount": 0,
+    "ssrHardPity": 80,
+    "ssrSoftPity": 65,
+    "ssrUpHardPity": 0,
+    "permanentByDefault": false
+  },
+  "typeRules": {
+    "1": { "currencyId": 21100001, "singleCost": 1, "multCost": 10, "maxDrawCount": 0, "ssrHardPity": 80, "ssrSoftPity": 65, "ssrUpHardPity": 0, "permanentByDefault": true },
+    "2": { "currencyId": 21100001, "singleCost": 1, "multCost": 10, "maxDrawCount": 0, "ssrHardPity": 80, "ssrSoftPity": 65, "ssrUpHardPity": 0, "permanentByDefault": true },
+    "3": { "currencyId": 21100002, "singleCost": 1, "multCost": 10, "maxDrawCount": 0, "ssrHardPity": 100, "ssrSoftPity": 70, "ssrUpHardPity": 100, "permanentByDefault": false },
+    "4": { "currencyId": 21100005, "singleCost": 1, "multCost": 10, "maxDrawCount": 0, "ssrHardPity": 80, "ssrSoftPity": 55, "ssrUpHardPity": 80, "permanentByDefault": false },
+    "5": { "currencyId": 21100001, "singleCost": 1, "multCost": 8, "maxDrawCount": 50, "ssrHardPity": 50, "ssrSoftPity": 40, "ssrUpHardPity": 0, "permanentByDefault": true }
+  },
+  "selfSelectDrawsByPool": {
+    "1001": 200
+  },
+  "pools": {
+    "1001": { "permanent": true, "enabled": true, "start": "2026-12-14 04:00:00", "end": "2099-12-31 23:59:59" },
+    "1002": { "permanent": true, "enabled": true, "start": "2026-12-14 04:00:00", "end": "2099-12-31 23:59:59" },
+    "4001": { "permanent": true, "enabled": true, "start": "2026-12-14 04:00:00", "end": "2099-12-31 23:59:59" },
+    "2001": { "permanent": false, "enabled": true, "start": "2026-12-14 04:00:00", "end": "2027-01-25 05:59:59" },
+    "3001": { "permanent": false, "enabled": true, "start": "2026-12-14 04:00:00", "end": "2027-01-25 05:59:59" },
+    "2002": { "permanent": false, "enabled": false, "start": "2027-01-04 04:00:00", "end": "2027-01-25 05:59:59" },
+    "3002": { "permanent": false, "enabled": false, "start": "2027-01-04 04:00:00", "end": "2027-01-25 05:59:59" }
+  }
+}

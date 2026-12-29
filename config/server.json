@@ -1,0 +1,83 @@
+{
+    "Port":  5186,
+    "BindAddress":  "127.0.0.1",
+    "Admin":  {
+                  "Enabled":  true,
+                  "Port":  5187
+              },
+    "SilverNet":  {
+                      "Enabled":  true,
+                      "Port":  30028
+                  },
+    "LogOptions":  {
+                       "Packets":  true,
+                       "PacketWarnings":  true,
+                       "PacketBodies":  false,
+                       "PacketPing":  false,
+                       "HttpRequests":  true
+                   },
+    "Dispatch":  {
+                     "Enabled":  true,
+                     "AutoCreateAccount":  true,
+                     "RequireTokenForServerInfo":  false,
+                     "ServerId":  669,
+                     "WorldId":  975,
+                     "ServerName":  "prod_official_cn",
+                     "DisplayServerName":  "官方服",
+                     "Branch":  "1.0",
+                     "Tag":  "Release",
+                     "EnvName":  "Pd-Release-CN",
+                     "CubeKey":  "c118fbadd5414681",
+                     "HotUpdateProxyEnabled":  true,
+                     "OfficialHotUpdateUrl":  "https://pd-release-cn-hotupdate.happyelement.com.cn",
+                     "HotUpdateCacheTtlSeconds":  60,
+                     "HotUpdateProxyTimeoutSeconds":  15,
+                     "OfficialHotUpdateHeiToken":  "",
+                     "OfficialHotUpdateChannelToken":  ""
+                 },
+    "Capture":  {
+                    "Enabled":  true,
+                    "MaxRequestBytes":  4194304,
+                    "MaxResponseBytes":  8388608,
+                    "TimeoutSeconds":  60,
+                    "MaxRecords":  2000,
+                    "Routes":  {
+                                   "launch":  {
+                                                  "BaseUrl":  "https://launch-server-ob.leyuansu.com",
+                                                  "Profile":  "LaunchServer"
+                                              },
+                                   "account":  {
+                                                   "BaseUrl":  "https://loginapi.leyuansu.com",
+                                                   "Profile":  "AccountServer"
+                                               },
+                                   "payment":  {
+                                                   "BaseUrl":  "https://payapi.leyuansu.com",
+                                                   "Profile":  "PaymentServer"
+                                               },
+                                   "support":  {
+                                                   "BaseUrl":  "https://client-support.happyelements.cn",
+                                                   "Profile":  "ClientSupport"
+                                               }
+                               }
+                },
+    "Tables":  {
+                   "Preload":  [
+                                   "P_ItemTable",
+                                   "P_CharacterTable",
+                                   "S_PlayerIniTable",
+                                   "P_TeamLevelTable",
+                                   "P_WorldLevelTable",
+                                   "P_MapDataTable"
+                               ]
+               },
+    "Mongo":  {
+                  "Port":  27286,
+                  "Database":  "silverpalace",
+                  "Executable":  ""
+              },
+    "Mail":  {
+                 "EnableStarterMails":  true,
+                 "StarterMailsFile":  "config/starter-mails.json"
+             },
+    "AllowedHosts":  "*"
+}

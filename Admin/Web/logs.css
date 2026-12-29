@@ -1,0 +1,13 @@
+#logs .log-line { display: block; min-height: 1.7em; }
+#logs .log-time { color: #8192a3; }
+#logs .log-source { color: #999; }
+#logs .log-level { font-weight: 600; }
+#logs .log-info .log-level { color: #03fcce; }
+#logs .log-warn .log-level { color: #ff9100; }
+#logs .log-error .log-level { color: #eb4034; }
+#logs .log-error .log-message { color: #ff9c96; }
+#logs .log-debug .log-level { color: #7fb2ff; }
+#logs .log-debug .log-message { color: #9db7d1; }
+#logs .log-bold { font-weight: 700; }
+#logs { contain: strict; white-space: pre; overflow-wrap: normal; }
+#logs .log-line { content-visibility: auto; contain-intrinsic-size: auto 20.4px; }

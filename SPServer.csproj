@@ -1,0 +1,128 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>SilverPalace</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);IL2104;IL3053</WarningsNotAsErrors>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <PublishAot Condition="'$(PublishAot)' == ''">true</PublishAot>
+    <StripSymbols Condition="'$(StripSymbols)' == ''">true</StripSymbols>
+    <DebugType Condition="'$(PublishAot)' == 'true' And '$(_IsPublishing)' == 'true'">none</DebugType>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
+    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <ResourceRoot Condition="'$(ResourceRoot)' == '' And (Exists('$(MSBuildProjectDirectory)/Resources/Snapshot.json') Or Exists('$(MSBuildProjectDirectory)/Resources/Tables.json'))">$(MSBuildProjectDirectory)/Resources</ResourceRoot>
+    <ResourceRoot Condition="'$(ResourceRoot)' == ''">$(MSBuildProjectDirectory)/../Resources</ResourceRoot>
+    <_Snapshot>$([System.IO.Path]::GetFullPath('$(ResourceRoot)'))</_Snapshot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Tools\**\*;Resources\**\*" />
+    <EmbeddedResource Remove="Tools\**\*;Resources\**\*" />
+    <Content Remove="Tools\**\*;Resources\**\*" />
+    <None Remove="Tools\**\*;Resources\**\*" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="[2.6.2]" />
+    <PackageReference Include="Google.Protobuf" Version="[3.31.1]" />
+    <PackageReference Include="Google.Protobuf.Tools" Version="[3.31.1]" PrivateAssets="all" />
+    <PackageReference Include="MongoDB.Driver" Version="3.4.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Admin\Web\*" WithCulture="false" />
+    <None Include="config\server.json" />
+    <None Include="config\starter-mails.json" />
+    <None Include="config\monster-attributes.json" />
+    <None Include="config\activity-defaults.json" />
+    <None Include="config\gacha-defaults.json" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Use the live snapshot as the single source for both IDE links and protoc. -->
+    <None Include="$(_Snapshot)/Proto/Network.proto" Link="Proto/Network.proto" />
+    <_ProtoInput Include="$(_Snapshot)/Proto/Network.proto;$(_Snapshot)/ResourceProto/Gameplay.proto" />
+    <EmbeddedResource Include="$(_Snapshot)/ResourceProto/Gameplay.proto"
+                      Link="Proto/Gameplay.proto" LogicalName="Pb.Resource.Gameplay.proto" WithCulture="false" />
+  </ItemGroup>
+
+  <Target Name="EnsureTablesBin" BeforeTargets="PreparePalaceProtos;SyncRuntimeAssets;SyncPublishedRuntimeAssets"
+          Condition="!Exists('$(_Snapshot)/Tables.bin') And Exists('$(_Snapshot)/Tables/00.bin')">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/Tools/Assemble-Tables.ps1&quot; -ResourcesDir &quot;$(_Snapshot)&quot;" />
+  </Target>
+
+  <Target Name="SyncRuntimeAssets" AfterTargets="Build">
+    <ItemGroup>
+      <_RuntimeRootFiles Include="$(_Snapshot)/Snapshot.json;$(_Snapshot)/Tables.json;$(_Snapshot)/Tables.bin" />
+      <_RuntimeRootFiles Include="$(_Snapshot)/HotUpdate.json" Condition="Exists('$(_Snapshot)/HotUpdate.json')" />
+      <_RuntimeRootFiles Include="$(_Snapshot)/BattleMonsters.json" Condition="Exists('$(_Snapshot)/BattleMonsters.json')" />
+      <_RuntimeProtocolFiles Include="$(_Snapshot)/Protocols/**/*" />
+    </ItemGroup>
+    <MakeDir Directories="$(TargetDir)config;$(TargetDir)Resources;$(TargetDir)Resources/Protocols" />
+    <Copy SourceFiles="config/server.json" DestinationFiles="$(TargetDir)config/server.json"
+          Condition="Exists('config/server.json') And !Exists('$(TargetDir)config/server.json')" />
+    <Copy SourceFiles="config/starter-mails.json" DestinationFiles="$(TargetDir)config/starter-mails.json"
+          Condition="Exists('config/starter-mails.json') And !Exists('$(TargetDir)config/starter-mails.json')" />
+    <Copy SourceFiles="config/monster-attributes.json" DestinationFiles="$(TargetDir)config/monster-attributes.json"
+          Condition="Exists('config/monster-attributes.json') And !Exists('$(TargetDir)config/monster-attributes.json')" />
+    <Copy SourceFiles="config/activity-defaults.json" DestinationFiles="$(TargetDir)config/activity-defaults.json"
+          Condition="Exists('config/activity-defaults.json') And !Exists('$(TargetDir)config/activity-defaults.json')" />
+    <Copy SourceFiles="config/gacha-defaults.json" DestinationFiles="$(TargetDir)config/gacha-defaults.json"
+          Condition="Exists('config/gacha-defaults.json') And !Exists('$(TargetDir)config/gacha-defaults.json')" />
+    <Copy SourceFiles="@(_RuntimeRootFiles)" DestinationFolder="$(TargetDir)Resources" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_RuntimeProtocolFiles)" DestinationFiles="@(_RuntimeProtocolFiles->'$(TargetDir)Resources/Protocols/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/../mongod.exe" DestinationFiles="$(TargetDir)mongod.exe"
+          Condition="Exists('$(MSBuildProjectDirectory)/../mongod.exe')" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="SyncPublishedRuntimeAssets" AfterTargets="Publish">
+    <ItemGroup>
+      <_PubRuntimeRootFiles Include="$(_Snapshot)/Snapshot.json;$(_Snapshot)/Tables.json;$(_Snapshot)/Tables.bin" />
+      <_PubRuntimeRootFiles Include="$(_Snapshot)/HotUpdate.json" Condition="Exists('$(_Snapshot)/HotUpdate.json')" />
+      <_PubRuntimeRootFiles Include="$(_Snapshot)/BattleMonsters.json" Condition="Exists('$(_Snapshot)/BattleMonsters.json')" />
+      <_PubRuntimeProtocolFiles Include="$(_Snapshot)/Protocols/**/*" />
+    </ItemGroup>
+    <MakeDir Directories="$(PublishDir)config;$(PublishDir)Resources;$(PublishDir)Resources/Protocols" />
+    <Copy SourceFiles="config/server.json" DestinationFiles="$(PublishDir)config/server.json"
+          Condition="Exists('config/server.json') And !Exists('$(PublishDir)config/server.json')" />
+    <Copy SourceFiles="config/starter-mails.json" DestinationFiles="$(PublishDir)config/starter-mails.json"
+          Condition="Exists('config/starter-mails.json') And !Exists('$(PublishDir)config/starter-mails.json')" />
+    <Copy SourceFiles="config/monster-attributes.json" DestinationFiles="$(PublishDir)config/monster-attributes.json"
+          Condition="Exists('config/monster-attributes.json') And !Exists('$(PublishDir)config/monster-attributes.json')" />
+    <Copy SourceFiles="config/activity-defaults.json" DestinationFiles="$(PublishDir)config/activity-defaults.json"
+          Condition="Exists('config/activity-defaults.json') And !Exists('$(PublishDir)config/activity-defaults.json')" />
+    <Copy SourceFiles="config/gacha-defaults.json" DestinationFiles="$(PublishDir)config/gacha-defaults.json"
+          Condition="Exists('config/gacha-defaults.json') And !Exists('$(PublishDir)config/gacha-defaults.json')" />
+    <Copy SourceFiles="@(_PubRuntimeRootFiles)" DestinationFolder="$(PublishDir)Resources" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_PubRuntimeProtocolFiles)" DestinationFiles="@(_PubRuntimeProtocolFiles->'$(PublishDir)Resources/Protocols/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/../mongod.exe" DestinationFiles="$(PublishDir)mongod.exe"
+          Condition="Exists('$(MSBuildProjectDirectory)/../mongod.exe')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="PreparePalaceProtos">
+    <PropertyGroup>
+      <_Protoc Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(protoc_windows64)</_Protoc>
+      <_Protoc Condition="$([MSBuild]::IsOSPlatform('Linux'))">$(protoc_linux64)</_Protoc>
+      <_Protoc Condition="$([MSBuild]::IsOSPlatform('OSX'))">$(protoc_macosx64)</_Protoc>
+      <_ProtoDir>$(IntermediateOutputPath)Protos</_ProtoDir>
+    </PropertyGroup>
+    <Error Condition="!Exists('%(_ProtoInput.Identity)')" Text="Missing %(_ProtoInput.Identity). Generate the resource snapshot or set -p:ResourceRoot." />
+    <Error Condition="!Exists('$(_Protoc)')" Text="Google.Protobuf.Tools protoc not found: $(_Protoc)" />
+    <MakeDir Directories="$(_ProtoDir)" />
+    <ItemGroup>
+      <_ProtoOutput Include="$(_ProtoDir)/Network.cs;$(_ProtoDir)/Gameplay.cs" />
+      <Compile Include="@(_ProtoOutput)" />
+      <FileWrites Include="@(_ProtoOutput);$(_ProtoDir)/inputs.txt" />
+    </ItemGroup>
+    <!-- A selected snapshot can be older than the previous build. -->
+    <GetFileHash Files="@(_ProtoInput)">
+      <Output TaskParameter="Items" ItemName="_ProtoHash" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(_ProtoDir)/inputs.txt" Lines="@(_ProtoHash->'%(FileHash)')"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <Target Name="GeneratePalaceProtos" BeforeTargets="CoreCompile" DependsOnTargets="PreparePalaceProtos"
+          Inputs="$(_ProtoDir)/inputs.txt;$(MSBuildProjectFullPath);$(_Protoc)" Outputs="@(_ProtoOutput)">
+    <Exec Command="&quot;$(_Protoc)&quot; -I&quot;$(_Snapshot)/Proto&quot; -I&quot;$(_Snapshot)/ResourceProto&quot; --csharp_out=&quot;$(_ProtoDir)&quot; Network.proto Gameplay.proto" />
+  </Target>
+</Project>
