@@ -160,10 +160,14 @@ internal static class ReplayChecks
 
             uint[] officialAttrIds =
             [
-                4, 5, 6, 7, 15, 17,
-                30001, 30003, 30010, 31001, 31002, 31003, 32001, 32003, 32004,
-                35001, 35007, 36004, 36007, 36008, 37001,
-                42001, 42002, 42010, 42011, 42012, 100011
+                4, 5, 6, 7, 15, 17, 101, 102, 103, 104, 1101, 1106,
+                30001, 30003, 30010, 30020, 31001, 31002, 31003, 31004, 31005, 31006, 31010,
+                32001, 32003, 32004, 33002, 33003, 33004, 34001, 34002, 34003,
+                35001, 35002, 35003, 35004, 35007,
+                36001, 36002, 36003, 36004, 36005, 36006, 36007, 36008, 37001,
+                39001, 42001, 42002, 42010, 42011, 42012, 43001,
+                70101, 71001, 72001, 73001, 73002, 73003, 75001, 76002, 77001, 78001, 78002,
+                80101, 80201, 100011
             ];
             var allAttrIds = attrCatalog.KnownAttributeIds.ToArray();
             Assert(officialAttrIds.All(id => allAttrIds.Contains(id)), "KnownAttributeIds missing official AttrId");
@@ -188,19 +192,25 @@ internal static class ReplayChecks
                 decodedHp[entry.AttrId] = maxHp;
             }
 
-            // Tier differentiation on uncaptured AttrIds
+            // Tier differentiation on uncaptured AttrIds + newly captured official Boss/TBoss rows
             Assert(decodedHp[30002] == 279, $"Expected Normal standard 30002 HP=279, got {decodedHp[30002]}");
             Assert(decodedHp[31005] == 465, $"Expected Normal medium 31005 HP=465, got {decodedHp[31005]}");
-            Assert(decodedHp[36001] == 931, $"Expected Elite 36001 HP=931, got {decodedHp[36001]}");
-            Assert(decodedHp[72001] == 4565, $"Expected SBoss 72001 HP=4565, got {decodedHp[72001]}");
-            Assert(decodedHp[1] == 7000 && decodedHp[9005] == 7000 && decodedHp[75001] == 7000,
-                $"Expected Boss/TBoss HP=7000 (1={decodedHp[1]}, 9005={decodedHp[9005]}, 75001={decodedHp[75001]})");
+            Assert(decodedHp[38001] == 931, $"Expected Elite 38001 HP=931, got {decodedHp[38001]}");
+            Assert(decodedHp[72002] == 4565, $"Expected SBoss 72002 HP=4565, got {decodedHp[72002]}");
+            Assert(decodedHp[1] == 7000 && decodedHp[9005] == 7000 && decodedHp[79001] == 7000,
+                $"Expected uncaptured Boss/TBoss HP=7000 (1={decodedHp[1]}, 9005={decodedHp[9005]}, 79001={decodedHp[79001]})");
+            Assert(decodedHp[36003] == 465 && decodedHp[72001] == 1862,
+                $"Expected official 36003 HP=465 and 72001 HP=1862, got 36003={decodedHp[36003]}, 72001={decodedHp[72001]}");
+            Assert(decodedHp[75001] == 1862 && decodedHp[80101] == 2421,
+                $"Expected official 75001 HP=1862 and 80101 HP=2421, got 75001={decodedHp[75001]}, 80101={decodedHp[80101]}");
+            Assert(decodedHp[70101] == 2400 && decodedHp[71001] == 1862,
+                $"Expected official 70101 HP=2400 and 71001 HP=1862, got 70101={decodedHp[70101]}, 71001={decodedHp[71001]}");
 
             // WorldLevel > 1 invariance (no double-scaling; client sub_145F5A3B0 applies growth)
             var wl4Normal = attrCatalog.BuildRow(30001, worldLevel: 4).ToDictionary(p => p.Tag, p => p.Value);
-            var wl4Elite = attrCatalog.BuildRow(36001, worldLevel: 4).ToDictionary(p => p.Tag, p => p.Value);
+            var wl4Elite = attrCatalog.BuildRow(38001, worldLevel: 4).ToDictionary(p => p.Tag, p => p.Value);
             Assert(wl4Normal[4] == 279, $"Expected WorldLevel=4 official 30001 base HP=279, got {wl4Normal[4]}");
-            Assert(wl4Elite[4] == 931, $"Expected WorldLevel=4 uncaptured 36001 base HP=931, got {wl4Elite[4]}");
+            Assert(wl4Elite[4] == 931, $"Expected WorldLevel=4 uncaptured 38001 base HP=931, got {wl4Elite[4]}");
 
             // 15. Verify ReplayRunner loads and runs official 20261226 capture cleanly if present
             const string officialPath = @"F:\SilverPalaceLauncherCN\Silver Palace\SilverPS\captures\official\packets\20261226_190847_672_p13332_s0001.jsonl";
