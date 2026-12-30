@@ -35,6 +35,8 @@ public sealed partial class CommandRouter
         Require(Cmd.ScGatePong);
         Require(Cmd.ScForbiddenCmdResponse, SC_Forbidden_Cmd_Response.Descriptor.FullName);
         Require(Cmd.ScMapReadyNtf, SC_Map_Ready_Ntf.Descriptor.FullName);
+        Require(Cmd.ScNotifyUdpInfo, SC_UDP_Info_Ntf.Descriptor.FullName);
+        RegisterLocationSync();
 
         var pakKeySource = hotUpdate ?? HotUpdateCatalog.Empty;
         Route<CS_Pak_Key_Query, SC_Pak_Key_Ntf>(Cmd.CsPakKeyQuery, Cmd.ScPakKeyNtf,
@@ -235,6 +237,71 @@ public sealed partial class CommandRouter
         if (!_catalog.Commands.TryGetValue((int)id, out var command) ||
             command.Type != type || command.Channel == "UDP")
             throw new InvalidDataException($"Unexpected TCP command mapping for {id}.");
+    }
+
+    private void RequireUdp(Cmd id, string type = "")
+    {
+        if (!_catalog.Commands.TryGetValue((int)id, out var command) ||
+            command.Type != type || command.Channel != "UDP")
+            throw new InvalidDataException($"Unexpected UDP command mapping for {id}.");
+    }
+
+    public bool IsUdpCommand(uint cmdId) =>
+        cmdId == (uint)Cmd.ScNotifyUdpInfo ||
+        (_catalog.Commands.TryGetValue((int)cmdId, out var command) && command.Channel == "UDP");
+
+    private void RegisterLocationSync()
+    {
+        var descriptor = CS_LocationSync.Descriptor;
+        RequireUdp(Cmd.CsLocationSync, descriptor.FullName);
+        _routes.Add(Cmd.CsLocationSync, async (session, packet) =>
+        {
+            if (session.Player is null)
+                return [];
+            var request = (CS_LocationSync)descriptor.Parser.ParseFrom(packet.Body);
+            if (request.Location is null)
+                return [];
+            if (!_catalog.Tables.TryGet<Pb.Resource.P_MapDataTable>(request.MapId, out var mapRow) ||
+                mapRow.BClientOnly != 0)
+                return [];
+            try
+            {
+                await _login.WithPlayer(session, player =>
+                {
+                    player.RecordLocationSync(
+                        request.MapId,
+                        mapRow.WorldType,
+                        request.Location.X,
+                        request.Location.Y,
+                        request.Location.Z,
+                        request.UsingMemberSlot);
+                    return true;
+                });
+            }
+            catch (RuleViolation)
+            {
+                // Ignore stale or logging-out sessions for fire-and-forget UDP sync.
+            }
+            return [];
+        });
+    }
+
+    public async Task FlushDisconnectAsync(LoginSession session)
+    {
+        if (session.Player is not { HasDirtyLiveSync: true })
+            return;
+        try
+        {
+            await _login.WithPlayer(session, player =>
+            {
+                _gameplay.FlushLiveSync(player);
+                return true;
+            });
+        }
+        catch (RuleViolation)
+        {
+            // Session was already taken over or logged out.
+        }
     }
 
     public string CommandName(uint cmdId) =>

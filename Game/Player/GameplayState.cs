@@ -318,6 +318,7 @@ public sealed class GameplayState
     public uint? Stamina { get; set; }
     public long StaminaFullTime { get; set; }
     public ReturnPoint? ReturnPoint { get; set; }
+    public ReturnPoint? LastWorldLocation { get; set; }
     public ulong CurrentSavepoint { get; set; }
     public HashSet<ulong> UnlockedSavepoints { get; set; } = [];
     public uint GameMinutes { get; set; }
@@ -373,7 +374,10 @@ public sealed class GameplayState
     public HashSet<uint> UnlockedDungeonGroups { get; set; } = [];
     public Dictionary<ulong, uint> DungeonPassCounts { get; set; } = [];
     public Dictionary<ulong, SavedDungeonRewardSelection> DungeonRewardSelections { get; set; } = [];
+    public Dictionary<uint, long> PatrolMonsterCooldowns { get; set; } = [];
     public ulong ActiveDungeonId { get; set; }
+    public ulong ActiveDungeonPlayId { get; set; }
+    public uint ActiveDungeonBattleId { get; set; }
     public uint ActiveDungeonRewardDropId { get; set; }
     public uint ActiveDungeonContinuousTimes { get; set; } = 1;
     public HashSet<uint> ClaimedAchievements { get; set; } = [];

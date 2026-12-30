@@ -254,7 +254,8 @@ public static class CaptureLoader
                 };
                 capture.Transactions.Add(tx);
                 Enqueue(tx);
-                lastTx = tx;
+                if (pkt.CmdId != (uint)Cmd.CsLocationSync)
+                    lastTx = tx;
                 continue;
             }
 

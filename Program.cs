@@ -79,10 +79,15 @@ internal static class Program
         if (port is < 1 or > 65535) throw new ArgumentException("--port must be in 1..65535");
         var silverEnabled = config.GetValue("SilverNet:Enabled", true);
         var silverPort = config.GetValue("SilverNet:Port", 30028);
+        var silverUdpEnabled = config.GetValue("SilverNet:UdpEnabled", true);
+        var silverUdpPortText = config["SilverNet:UdpPort"];
+        int? silverUdpPort = int.TryParse(silverUdpPortText, out var parsedUdpPort) ? parsedUdpPort : null;
         if (silverEnabled)
         {
             if (silverPort is < 0 or > 65535 || silverPort == port)
                 throw new ArgumentException("SilverNet:Port must be in 0..65535 and distinct from the HTTP port.");
+            if (silverUdpPort is < 0 or > 65535)
+                throw new ArgumentException("SilverNet:UdpPort must be in 0..65535.");
             dispatch.SilverPort = silverPort;
         }
         admin.TcpPort = silverPort;
@@ -207,7 +212,10 @@ internal static class Program
                 services.GetRequiredService<CommandRouter>(),
                 services.GetRequiredService<ILogger<SilverGateway>>(),
                 services.GetRequiredService<TimeProvider>(),
-                services.GetRequiredService<ConnectionRegistry>()));
+                services.GetRequiredService<ConnectionRegistry>(),
+                bindAddress,
+                silverUdpEnabled,
+                silverUdpPort));
         }
         builder.Services.AddHostedService<SessionCleanup>();
         builder.Services.AddHostedService<DatabaseMonitor>();
@@ -223,7 +231,8 @@ internal static class Program
 
         await using var app = builder.Build();
         SpLogger.Info($"Protobuf snapshot {catalog.Version} at {directory}, {catalog.TableCount} tables, {catalog.Commands.Count} commands, HotUpdate={(hotUpdate.HasManifest ? hotUpdate.Version : "none")} ({hotUpdate.FileInfo.Count} files, {hotUpdate.PakKeys.Count} pakKeys).", "Server");
-        SpLogger.Info($"MongoDB {dbName} ({(mongo.IsLocal ? Path.Combine(dataRoot, "MongoDB") : "external")}), HTTP Dispatch on http://{bindAddress}:{port}, SilverNet TCP on 127.0.0.1:{silverPort}", "Server");
+        var silverUdpDisplay = silverEnabled && silverUdpEnabled ? (silverUdpPort ?? silverPort) : 0;
+        SpLogger.Info($"MongoDB {dbName} ({(mongo.IsLocal ? Path.Combine(dataRoot, "MongoDB") : "external")}), HTTP Dispatch on http://{bindAddress}:{port}, SilverNet TCP on {bindAddress}:{silverPort}, UDP on {(silverUdpDisplay > 0 ? $"{bindAddress}:{silverUdpDisplay}" : "disabled")}", "Server");
         SpLogger.Info($"Lys server public key (P-256 SPKI Base64): {app.Services.GetRequiredService<LysKeyRing>().ServerPublicKeyBase64}", "Server");
         foreach (var name in catalog.Tables.PreloadNames)
             SpLogger.Info($"Preloaded {name}: {catalog.Tables.Rows(name).Count} rows", "Resource");

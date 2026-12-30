@@ -20,7 +20,8 @@ public sealed partial class CommandRouter
                 var rsp = battle.LeaveBattle(ctx, req);
                 var colChanged = _gameplay.Collections.OnBattleLeft(ctx, req);
                 var regChanged = _gameplay.Regions.OnBattleLeft(ctx, req);
-                if (colChanged || regChanged)
+                var patrolChanged = _gameplay.PatrolMonsters.OnBattleLeft(ctx, req);
+                if (colChanged || regChanged || patrolChanged)
                     ctx.SessionOnly = false;
                 return rsp;
             },

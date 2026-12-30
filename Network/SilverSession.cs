@@ -6,7 +6,13 @@ using Org.BouncyCastle.Security;
 
 namespace SilverPalace.Network;
 
-internal sealed record SilverSession(ulong Id, ushort UdpPort, SilverCipher Rx, SilverCipher Tx) : IDisposable
+internal sealed record SilverSession(
+    ulong Id,
+    ushort UdpPort,
+    SilverCipher Rx,
+    SilverCipher Tx,
+    SilverUdpCipher UdpRx,
+    SilverUdpCipher UdpTx) : IDisposable
 {
     private const ushort Version = 1;
     private static readonly byte[] NoToken = new byte[SilverFrame.ClientFinishedSize] { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -43,7 +49,7 @@ internal sealed record SilverSession(ulong Id, ushort UdpPort, SilverCipher Rx, 
         }
     }
 
-    public static async Task<SilverSession> AcceptAsync(Stream stream, ulong id, CancellationToken token)
+    public static async Task<SilverSession> AcceptAsync(Stream stream, ulong id, ushort udpPort, CancellationToken token)
     {
         var client = await SilverFrame.ReadAsync(stream, FrameType.ClientHello, token);
         if (BinaryPrimitives.ReadUInt16BigEndian(client.Payload) != Version)
@@ -52,8 +58,9 @@ internal sealed record SilverSession(ulong Id, ushort UdpPort, SilverCipher Rx, 
         using var exchange = new KeyExchange();
         var server = new SilverFrame(FrameType.ServerHello, 48);
         BinaryPrimitives.WriteUInt16BigEndian(server.Payload, Version);
-        // status and UDP port remain zero on the local TCP gateway.
+        // status remains zero; udpPort advertises the local UDP gate endpoint (0 disables UDP).
         BinaryPrimitives.WriteUInt64BigEndian(server.Payload[6..], id);
+        BinaryPrimitives.WriteUInt16BigEndian(server.Payload[14..], udpPort);
         exchange.WritePublicKey(server.Payload[16..]);
 
         var session = exchange.Derive(client.Payload, server.Payload, isServer: true);
@@ -77,6 +84,8 @@ internal sealed record SilverSession(ulong Id, ushort UdpPort, SilverCipher Rx, 
     {
         Rx.Dispose();
         Tx.Dispose();
+        UdpRx.Dispose();
+        UdpTx.Dispose();
     }
 
     private sealed class KeyExchange : IDisposable
@@ -109,10 +118,15 @@ internal sealed record SilverSession(ulong Id, ushort UdpPort, SilverCipher Rx, 
                 hash.BlockUpdate(server);
                 hash.DoFinal(transcript);
 
+                var connId = BinaryPrimitives.ReadUInt64BigEndian(server[6..]);
+                var udpPort = BinaryPrimitives.ReadUInt16BigEndian(server[14..]);
                 var down = TcpCipher(keys[..32], transcript);
                 var up = TcpCipher(keys[32..], transcript);
-                return new SilverSession(BinaryPrimitives.ReadUInt64BigEndian(server[6..]),
-                    BinaryPrimitives.ReadUInt16BigEndian(server[14..]), isServer ? up : down, isServer ? down : up);
+                var udpDown = UdpCipher(connId, keys[..32], transcript);
+                var udpUp = UdpCipher(connId, keys[32..], transcript);
+                return new SilverSession(connId, udpPort,
+                    isServer ? up : down, isServer ? down : up,
+                    isServer ? udpUp : udpDown, isServer ? udpDown : udpUp);
             }
             finally
             {
@@ -121,20 +135,45 @@ internal sealed record SilverSession(ulong Id, ushort UdpPort, SilverCipher Rx, 
             }
         }
 
-        private static SilverCipher TcpCipher(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> transcript)
+        private static byte[] DeriveKey(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> label, ReadOnlySpan<byte> transcript)
         {
             var key = secret.ToArray();
             var hash = new Blake2bDigest(key, 32, null, null);
             try
             {
-                hash.BlockUpdate("silver-gate-v1/tcp"u8);
+                hash.BlockUpdate(label);
                 hash.BlockUpdate(transcript);
                 hash.DoFinal(key);
-                return new SilverCipher(key);
+                return key;
             }
             finally
             {
                 hash.ClearKey();
+            }
+        }
+
+        private static SilverCipher TcpCipher(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> transcript)
+        {
+            var key = DeriveKey(secret, "silver-gate-v1/tcp"u8, transcript);
+            try
+            {
+                return new SilverCipher(key);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
+        }
+
+        private static SilverUdpCipher UdpCipher(ulong connId, ReadOnlySpan<byte> secret, ReadOnlySpan<byte> transcript)
+        {
+            var key = DeriveKey(secret, "silver-gate-v1/udp"u8, transcript);
+            try
+            {
+                return new SilverUdpCipher(connId, key);
+            }
+            finally
+            {
                 CryptographicOperations.ZeroMemory(key);
             }
         }

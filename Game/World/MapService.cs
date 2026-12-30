@@ -21,16 +21,17 @@ public sealed record ReturnPoint(ulong MapId, int[] Position, int[] Rotation)
 }
 
 public sealed record MapEntry(ulong Id, int WorldType, uint WorldId, ReturnPoint? Spawn = null,
-    ulong SavepointId = 0, ulong TeleportId = 0, bool UseWorldSavepoint = false)
+    ulong SavepointId = 0, ulong TeleportId = 0, bool UseWorldSavepoint = false,
+    Vector3Int? LogoutLocationHint = null)
 {
     public EnmBornPosType Born => Spawn != null ? EnmBornPosType.EnmBornPosition :
         TeleportId != 0 ? EnmBornPosType.EnmBornTeleport :
         (SavepointId != 0 || UseWorldSavepoint) ? EnmBornPosType.EnmBornSavePoint :
         EnmBornPosType.EnmBornDefaultPos;
-    public Vector3Int? Location => Vector(Spawn?.Position);
+    public Vector3Int? Location => Vector(Spawn?.Position) ?? LogoutLocationHint;
     public Vector3Int? Rotation => Vector(Spawn?.Rotation);
-    private static Vector3Int? Vector(int[]? values) => values == null ? null :
-        new Vector3Int { X = values[0], Y = values[1], Z = values[2] };
+    private static Vector3Int? Vector(int[]? values) => values is { Length: 3 } ?
+        new Vector3Int { X = values[0], Y = values[1], Z = values[2] } : null;
 }
 
 public sealed class MapService(ITableManager tables)
@@ -150,12 +151,21 @@ public sealed class MapService(ITableManager tables)
                    (teleport == 0 || pending.TeleportId == teleport)
                 ? pending : throw new RuleViolation("map_condition");
         var spawn = savepoint == 0 && teleport == 0 && ctx.State.ReturnPoint?.MapId == mapId ? ctx.State.ReturnPoint : null;
+        var worldLoc = ctx.Player.LastWorldLocation ?? ctx.State.LastWorldLocation;
+        if (spawn == null && savepoint == 0 && teleport == 0 && row.WorldType == 1 &&
+            ctx.Player.CurrentMap is { WorldType: not 1 } && worldLoc?.MapId == mapId)
+        {
+            spawn = new ReturnPoint(mapId, worldLoc.Position, []);
+        }
+        var logoutHint = spawn == null && worldLoc != null && (row.WorldType != 1 || worldLoc.MapId == mapId)
+            ? new Vector3Int { X = worldLoc.Position[0], Y = worldLoc.Position[1], Z = worldLoc.Position[2] }
+            : null;
         if (spawn == null && teleport == 0 && savepoint == 0 && Available(ctx.State.CurrentSavepoint))
             savepoint = ctx.State.CurrentSavepoint;
         var useWorldSavepoint = spawn == null && teleport == 0 &&
             (savepoint != 0 || _defaultSavepointWorlds.Contains(row.WorldID) ||
              ctx.State.UnlockedSavepoints.Any(id => SavepointMap(tables, id)?.WorldID == row.WorldID));
-        var entry = new MapEntry(mapId, row.WorldType, row.WorldID, spawn, savepoint, teleport, useWorldSavepoint);
+        var entry = new MapEntry(mapId, row.WorldType, row.WorldID, spawn, savepoint, teleport, useWorldSavepoint, logoutHint);
         ctx.AfterCommit(() => ctx.Player.PendingMap = entry);
         return entry;
     }
@@ -175,6 +185,19 @@ public sealed class MapService(ITableManager tables)
         if (player.Profile.WorldMapId != worldMap) ctx.State.TimeLock = null;
         if (entry.SavepointId != 0) ctx.State.CurrentSavepoint = entry.SavepointId;
         if (ctx.State.ReturnPoint?.MapId == mapId) ctx.State.ReturnPoint = null;
+        if (entry.WorldType == 1 && (entry.TeleportId != 0 || entry.SavepointId != 0) && entry.Spawn == null)
+        {
+            var prevWorldLoc = player.LastWorldLocation ?? ctx.State.LastWorldLocation;
+            if (prevWorldLoc != null && prevWorldLoc.MapId != mapId)
+            {
+                ctx.State.LastWorldLocation = null;
+                ctx.AfterCommit(() =>
+                {
+                    if (player.LastWorldLocation?.MapId != mapId)
+                        player.LastWorldLocation = null;
+                });
+            }
+        }
         ctx.AfterCommit(() =>
         {
             player.Profile = profile;

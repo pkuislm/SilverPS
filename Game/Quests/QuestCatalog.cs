@@ -17,7 +17,7 @@ internal sealed record QuestAction(ulong Id, bool Necessary, uint Client, uint S
 {
     public uint Argument => uint.TryParse(Param, out var value) ? value : 0;
     public uint Second => uint.TryParse(Param2, out var value) ? value : 0;
-    public uint Max => Server == 3 && Second > 0 ? Second : 1;
+    public uint Max => Server is 3 or 28 && Second > 0 ? Second : 1;
 }
 
 // Normalize the four typed table families. The unsuffixed (legacy) tables have a different schema.

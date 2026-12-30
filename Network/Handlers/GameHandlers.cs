@@ -132,6 +132,21 @@ public sealed class GameHandlers(LoginService login, MapService maps, GameplaySe
 
     public async Task<SC_Role_Logout> RoleLogout(LoginSession session, CS_Role_Logout request)
     {
+        if (session.Player is { HasDirtyLiveSync: true })
+        {
+            try
+            {
+                await login.WithPlayer(session, player =>
+                {
+                    gameplay.FlushLiveSync(player);
+                    return true;
+                }, request.RoleId);
+            }
+            catch (RuleViolation)
+            {
+                // Let Logout surface any stale/invalid session error unchanged.
+            }
+        }
         await login.Logout(session, request.RoleId);
         return new SC_Role_Logout { RoleId = request.RoleId };
     }

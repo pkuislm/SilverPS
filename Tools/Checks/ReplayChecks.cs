@@ -212,7 +212,141 @@ internal static class ReplayChecks
             Assert(wl4Normal[4] == 279, $"Expected WorldLevel=4 official 30001 base HP=279, got {wl4Normal[4]}");
             Assert(wl4Elite[4] == 931, $"Expected WorldLevel=4 uncaptured 38001 base HP=931, got {wl4Elite[4]}");
 
-            // 15. Verify ReplayRunner loads and runs official 20261226 capture cleanly if present
+            // 15. Regression tests for Bug 1 (PatrolMonster cooldowns & 21502 NTF)
+            var patrolLeave = await Send(Cmd.CsLeaveBattle, new CS_Leave_Battle
+            {
+                BattleType = EBattleType.EnmBattleTypePatrol,
+                BattleResult = EBattleResultType.EnmBattleResultTypeSuccess,
+                BattleInstId = 11410306
+            });
+            var patrolNtfPkg = patrolLeave.FirstOrDefault(r => r.Head.Cmd == (uint)Cmd.ScPatrolMonsterNtf);
+            Assert(patrolNtfPkg != null, "21502 SC_Patrol_Monster_Ntf missing after patrol victory");
+            var patrolNtf = SC_Patrol_Monster_Ntf.Parser.ParseFrom(patrolNtfPkg!.Body);
+            Assert(patrolNtf.MonsterId == 11410306 && !patrolNtf.CdIsOk, "21502 payload mismatch");
+            var patrolReqRsp = SC_Patrol_Monster_Res.Parser.ParseFrom(
+                (await Send(Cmd.CsPatrolMonsterReq, new CS_Patrol_Monster_Req()))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScPatrolMonsterRes).Body);
+            Assert(patrolReqRsp.CdMonsters.Contains(11410306u), "21501 cd_monsters missing defeated cluster 11410306");
+
+            // 16. Regression tests for Bug 2 (Tutorial dungeon trial teams, Kind.DungeonConfig = 8)
+            var tutEnter = await Send(Cmd.CsDungeonsEnter, new CS_Dungeons_Enter { DungeonsId = 301008, ContinuousTimes = 1 });
+            Assert(tutEnter.Any(r => r.Head.Cmd == (uint)Cmd.ScTmpCharacterAddNtf),
+                "23302 SC_TmpCharacter_Add_Ntf missing on entering tutorial dungeon 301008");
+            await Send(Cmd.CsEnterMap, new CS_Enter_Map { RoleId = roleId, MapId = 203001001001 });
+            await Send(Cmd.CsFinEnterMap, new CS_Fin_Enter_Map { RoleId = roleId, MapId = 203001001001 });
+            var tutTrials = SC_TmpCharacter_List_Rsp.Parser.ParseFrom(
+                (await Send(Cmd.CsTmpCharacterListReq, new CS_TmpCharacter_List_Req()))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScTmpCharacterListRsp).Body);
+            Assert(tutTrials.List.Count > 0, "23301 trial list empty inside tutorial dungeon 301008");
+            var tutTeams = SC_Character_Teams.Parser.ParseFrom(
+                (await Send(Cmd.CsCharacterTeams, new CS_Character_Teams()))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScCharacterTeams).Body);
+            Assert(tutTeams.CurTeam.TeamType == (int)EnmTmpTeamType.DungeonConfig && tutTeams.CurTeam.TeamSrc.Src == 16,
+                $"Expected DungeonConfig(8) src=16 inside 301008, got type={tutTeams.CurTeam.TeamType} src={tutTeams.CurTeam.TeamSrc?.Src}");
+            // Verify defeat returns 1602 (EnmTextDungeonsFail)
+            var tutFail = SC_Dungeons_Finish.Parser.ParseFrom(
+                (await Send(Cmd.CsDungeonsFinish, new CS_Dungeons_Finish { DungeonsId = 301008, Victory = false, Leave = true }))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScDungeonsFinish).Body);
+            Assert(tutFail.Result == (int)EnmTextCode.EnmTextDungeonsFail, $"Expected 1602 on dungeon defeat, got {tutFail.Result}");
+            // Verify victory settles & trailing leave returns cached victory
+            var tutWin = SC_Dungeons_Finish.Parser.ParseFrom(
+                (await Send(Cmd.CsDungeonsFinish, new CS_Dungeons_Finish { DungeonsId = 301008, Victory = true }))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScDungeonsFinish).Body);
+            Assert(tutWin.Result == 0 && tutWin.RewardList.Count > 0, "Tutorial dungeon 301008 victory should grant first-pass direct rewards");
+            var tutTrailLeave = SC_Dungeons_Finish.Parser.ParseFrom(
+                (await Send(Cmd.CsDungeonsFinish, new CS_Dungeons_Finish { DungeonsId = 301008, Victory = false, Leave = true }))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScDungeonsFinish).Body);
+            Assert(tutTrailLeave.Result == 0, "Trailing leave after tutorial victory should return settled victory response");
+            await Send(Cmd.CsEnterMap, new CS_Enter_Map { RoleId = roleId, MapId = 100001001001 });
+            var leaveTutMap = await Send(Cmd.CsFinEnterMap, new CS_Fin_Enter_Map { RoleId = roleId, MapId = 100001001001 });
+            Assert(leaveTutMap.Any(r => r.Head.Cmd == (uint)Cmd.ScTmpCharacterDelNtf),
+                "23303 SC_TmpCharacter_Del_Ntf missing when exiting tutorial dungeon map");
+            var afterTutTeams = SC_Character_Teams.Parser.ParseFrom(
+                (await Send(Cmd.CsCharacterTeams, new CS_Character_Teams()))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScCharacterTeams).Body);
+            Assert(afterTutTeams.CurTeam.TeamType == 0, $"Expected TeamType=0 after exiting tutorial map, got {afterTutTeams.CurTeam.TeamType}");
+
+            // 17. Regression tests for Bug 3 (Riding unlock SubType=129 + CostCoin MoneyType->ItemID)
+            var (rideView, rideState) = store.LoadGameplay(checked((long)roleId));
+            store.SaveGameplay(rideView, rideState!, new Dictionary<uint, long>
+            {
+                [22100001] = 10,
+                [21100008] = 10000
+            }, null);
+            foreach (uint nodeId in new uint[] { 1001, 1002, 1003 })
+            {
+                var upRsp = SC_WorldSkillTree_Upgrade_Node_Rsp.Parser.ParseFrom(
+                    (await Send(Cmd.CsWorldSkillTreeUpgradeNodeReq,
+                        new CS_WorldSkillTree_Upgrade_Node_Req { TreeType = 2, NodeId = nodeId }))
+                    .Single(r => r.Head.Cmd == (uint)Cmd.ScWorldSkillTreeUpgradeNodeRsp).Body);
+                Assert(upRsp.Result == 0, $"WorldSkillTree node {nodeId} upgrade failed with {upRsp.Result}");
+            }
+            var (afterRideView, _) = store.LoadGameplay(checked((long)roleId));
+            Assert(afterRideView.Inventory.GetValueOrDefault(21100008u) == 5000,
+                $"Expected CostCoin 17:5000 to deduct 21100008 to 5000, got {afterRideView.Inventory.GetValueOrDefault(21100008u)}");
+            var unlockRsp = SC_Unlock_Data_Get.Parser.ParseFrom(
+                (await Send(Cmd.CsUnlockDataGet, new CS_Unlock_Data_Get()))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScUnlockDataGet).Body);
+            Assert(unlockRsp.UnlockFeatureList.Any(f => f.FeatureId == 50),
+                "Feature 50 (Ride) did not unlock after learning riding node 1001");
+
+            // 18. Regression tests for Bug 4 (Breakthrough dungeon 207004 preset CheckSource(9), PlayId!=0, Quest 31100 completion & WorldLevel 1->2)
+            var (btView, btState) = store.LoadGameplay(checked((long)roleId));
+            var mainChar = btState!.Characters.Owned[btState.Characters.MainInstanceId];
+            var btPresetRsp = SC_Character_Update_Tmp_Team.Parser.ParseFrom(
+                (await Send(Cmd.CsCharacterUpdateTmpTeam, new CS_Character_Update_Tmp_Team
+                {
+                    TeamType = (int)EnmTmpTeamType.Dungeon,
+                    TmpTeamData =
+                    {
+                        new TmpTeamData
+                        {
+                            TeamSrc = new TeamSrc { Src = 9 },
+                            TeamData = new TeamData
+                            {
+                                TeamId = 0,
+                                MemberData =
+                                {
+                                    new TeamMemberData { MemberSlotId = 1, InstId = mainChar.InstId, CharacterId = mainChar.CharacterId }
+                                }
+                            }
+                        }
+                    }
+                }))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScCharacterUpdateTmpTeam).Body);
+            Assert(btPresetRsp.Result == 0, $"Dungeon preset for DungeonTypeID=9 failed with {btPresetRsp.Result}");
+
+            (btView, btState) = store.LoadGameplay(checked((long)roleId));
+            btState!.TeamLevel = 20;
+            btState.WorldLevel = 1;
+            btState.Quests.Active.RemoveAll(q => q.Key == new QuestKey(1, 31100));
+            btState.Quests.Finished.Remove(new QuestKey(1, 31100));
+            btState.Quests.Active.Add(new QuestProgress { Key = new QuestKey(1, 31100), Step = 31100007, Activated = true });
+            store.SaveGameplay(btView, btState, new Dictionary<uint, long>(), null);
+
+            await Send(Cmd.CsDungeonsEnter, new CS_Dungeons_Enter { DungeonsId = 207004, RewardSelectDropId = 606001, ContinuousTimes = 1 });
+            await Send(Cmd.CsEnterMap, new CS_Enter_Map { RoleId = roleId, MapId = 240001001001 });
+            await Send(Cmd.CsFinEnterMap, new CS_Fin_Enter_Map { RoleId = roleId, MapId = 240001001001 });
+            var btAlready = SC_Dungeons_Enter_Already.Parser.ParseFrom(
+                (await Send(Cmd.CsDungeonsEnterAlready, new CS_Dungeons_Enter_Already()))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScDungeonsEnterAlready).Body);
+            Assert(btAlready.DungeonsInfo != null && btAlready.DungeonsInfo.DungeonsId == 207004 && btAlready.DungeonsInfo.PlayId != 0,
+                "20210 SC_Dungeons_Enter_Already missing non-zero PlayId for 207004");
+            var btTeams = SC_Character_Teams.Parser.ParseFrom(
+                (await Send(Cmd.CsCharacterTeams, new CS_Character_Teams()))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScCharacterTeams).Body);
+            Assert(btTeams.CurTeam.TeamType == (int)EnmTmpTeamType.Dungeon && btTeams.CurTeam.TeamSrc.Src == 9,
+                $"Expected Dungeon(2) src=9 inside 207004, got type={btTeams.CurTeam.TeamType} src={btTeams.CurTeam.TeamSrc?.Src}");
+            var btFinish = SC_Dungeons_Finish.Parser.ParseFrom(
+                (await Send(Cmd.CsDungeonsFinish, new CS_Dungeons_Finish { DungeonsId = 207004, Victory = true }))
+                .Single(r => r.Head.Cmd == (uint)Cmd.ScDungeonsFinish).Body);
+            Assert(btFinish.Result == 0 && btFinish.TeamLvBefore == 1 && btFinish.TeamLvAfter == 2 && btFinish.RewardList.Count == 9,
+                $"207004 finish mismatch: res={btFinish.Result} lv={btFinish.TeamLvBefore}->{btFinish.TeamLvAfter} rewards={btFinish.RewardList.Count}");
+            var (_, afterBtState) = store.LoadGameplay(checked((long)roleId));
+            Assert(afterBtState!.Quests.Finished.Contains(new QuestKey(1, 31100)) && afterBtState.WorldLevel == 2,
+                $"Expected Quest 31100 finished & WorldLevel=2 after 207004, got wl={afterBtState.WorldLevel}");
+
+            // 19. Verify ReplayRunner loads and runs official 20261226 capture cleanly if present
             const string officialPath = @"F:\SilverPalaceLauncherCN\Silver Palace\SilverPS\captures\official\packets\20261226_190847_672_p13332_s0001.jsonl";
             if (File.Exists(officialPath))
             {

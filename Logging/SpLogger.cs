@@ -94,7 +94,7 @@ public static partial class SpLogger
     {
         var opts = Options;
         if (!opts.Packets) return;
-        var isPing = cmdId is 1 or 2 or 3 or 4 or 10035 or 10036;
+        var isPing = cmdId is 1 or 2 or 3 or 4 or 10035 or 10036 or 20002;
         if (isPing && !opts.PacketPing) return;
 
         var direction = incoming ? "Received" : "Sent";

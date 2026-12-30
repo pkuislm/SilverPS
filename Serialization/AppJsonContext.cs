@@ -28,6 +28,7 @@ namespace SilverPalace.Serialization;
 [JsonSerializable(typeof(QuestKey))]
 [JsonSerializable(typeof(SavedTeam))]
 [JsonSerializable(typeof(SortedDictionary<uint, TeamMember>))]
+[JsonSerializable(typeof(Dictionary<uint, long>))]
 [JsonSerializable(typeof(ReturnPoint))]
 [JsonSerializable(typeof(MealBuff))]
 // Config & schedules

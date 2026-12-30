@@ -71,7 +71,7 @@ public sealed partial class CommandRouter
             (_, e) => new() { Result = e });
 
         Gameplay<CS_Patrol_Monster_Req, SC_Patrol_Monster_Res>(Cmd.CsPatrolMonsterReq, Cmd.ScPatrolMonsterRes, false,
-            (_, _) => new(), (_, e) => new() { Result = e });
+            (ctx, _) => _gameplay.PatrolMonsters.GetCooldowns(ctx.State), (_, e) => new() { Result = e });
 
         Gameplay<CS_Patrol_Monster_Pos_Req, SC_Patrol_Monster_Pos_Res>(
             Cmd.CsPatrolMonsterPosReq, Cmd.ScPatrolMonsterPosRes, false,

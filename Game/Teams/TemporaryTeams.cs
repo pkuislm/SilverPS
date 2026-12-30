@@ -21,7 +21,11 @@ public sealed partial class TeamService
         if (key == null || key.Src == 0) throw new RuleViolation(Code.EnmTextParamNotValid);
         var valid = (Kind)type switch
         {
-            Kind.Dungeon => tables.TryGet<P_RepeatableDungeonsTable>(key.Src, out var dungeon) && dungeon.TmpTeamID == 0,
+            Kind.Dungeon => (key.Src <= uint.MaxValue &&
+                             tables.TryGet<P_DungeonsTypeTable>((uint)key.Src, out var dt) &&
+                             dt.DungeonTeamType == 2) ||
+                            (tables.TryGet<P_RepeatableDungeonsTable>(key.Src, out var dungeon) &&
+                             dungeon.TmpTeamID == 0),
             Kind.Wanted => tables.TryGet<P_WantedPosterTable>(key.Src, out _),
             Kind.Abyss => tables.TryGet<P_AbyssLayerTable>(key.Src, out _),
             _ => false
@@ -188,8 +192,101 @@ public sealed partial class TeamService
         return session;
     }
 
+    private TeamSession? BuildDungeonSession(GameplayState state, P_RepeatableDungeonsTable dungeon, int gender)
+    {
+        tables.TryGet<P_DungeonsTypeTable>(dungeon.DungeonTypeID, out var dtype);
+        if (dungeon.TmpTeamID != 0)
+        {
+            if (tables.TryGet<P_TmpTeamTable>(dungeon.TmpTeamID, out var config) &&
+                config.TmpCharacters.Count is > 0 and <= (int)MaxMembers)
+            {
+                return BuildSession(state, Kind.DungeonConfig, new TeamSrc { Src = dungeon.DungeonTypeID }, config, gender);
+            }
+            return null;
+        }
+
+        if (dtype is { DungeonTeamType: 2 } &&
+            dungeon.MapID != 0 &&
+            tables.TryGet<P_MapDataTable>(dungeon.MapID, out var dmap) &&
+            dmap.WorldType == 2)
+        {
+            var preset = state.Teams.Presets.FirstOrDefault(p =>
+                             p.Type == (int)Kind.Dungeon && p.Source == dungeon.DungeonTypeID && p.Extension == 0)
+                         ?? state.Teams.Presets.FirstOrDefault(p =>
+                             p.Type == (int)Kind.Dungeon && p.Source == dungeon.ID && p.Extension == 0);
+            var srcTeam = preset != null && preset.Team.Members.Count > 0
+                ? preset.Team
+                : Normal(state.Teams, state.Teams.Current);
+            var activeTeam = new SavedTeam { Id = 0 };
+            foreach (var (slot, member) in srcTeam.Members)
+            {
+                if (state.Characters.Owned.ContainsKey(member.Instance))
+                    activeTeam.Members[slot] = new(member.Instance, new Dictionary<uint, uint>(member.Gems));
+            }
+            if (activeTeam.Members.Count > 0)
+            {
+                var fg = activeTeam.Members.ContainsKey(1) ? 1u : activeTeam.Members.Keys.First();
+                return new TeamSession
+                {
+                    Type = Kind.Dungeon,
+                    Source = new TeamSrc { Src = dungeon.DungeonTypeID },
+                    Active = activeTeam,
+                    Foreground = fg
+                };
+            }
+        }
+
+        return null;
+    }
+
+    public void ActivateDungeonTeam(GameplayContext ctx, ulong dungeonId)
+    {
+        if (!tables.TryGet<P_RepeatableDungeonsTable>(dungeonId, out var dungeon) || dungeon.TmpTeamID == 0)
+            return;
+        var next = BuildDungeonSession(ctx.State, dungeon, ctx.Player.Profile.Gender);
+        if (next == null) return;
+        var old = ctx.Player.TeamSession;
+        if (old.Trials.Count > 0)
+            ctx.Notify(Cmd.ScTmpCharacterDelNtf, new SC_TmpCharacter_Del_Ntf { List = { old.Trials.Keys } });
+        if (next.Trials.Count > 0)
+            ctx.Notify(Cmd.ScTmpCharacterAddNtf, new SC_TmpCharacter_Add_Ntf { List = { Trials(next).List } });
+        ctx.AfterCommit(() => ctx.Player.TeamSession = next);
+    }
+
     public void SyncMapTrialTeam(GameplayContext ctx, ulong previousMapId, MapEntry target)
     {
+        if (ctx.State.ActiveDungeonId != 0 &&
+            tables.TryGet<P_RepeatableDungeonsTable>(ctx.State.ActiveDungeonId, out var activeDungeon) &&
+            activeDungeon.MapID != 0)
+        {
+            if (target.Id == activeDungeon.MapID)
+            {
+                var dungeonSession = BuildDungeonSession(ctx.State, activeDungeon, ctx.Player.Profile.Gender);
+                if (dungeonSession != null)
+                {
+                    var cur = ctx.Player.TeamSession;
+                    if (cur.Type == dungeonSession.Type &&
+                        cur.Source.Equals(dungeonSession.Source) &&
+                        cur.Active?.Id == dungeonSession.Active?.Id &&
+                        cur.Trials.Keys.SequenceEqual(dungeonSession.Trials.Keys))
+                        return;
+                    if (cur.Trials.Count > 0)
+                        ctx.Notify(Cmd.ScTmpCharacterDelNtf, new SC_TmpCharacter_Del_Ntf { List = { cur.Trials.Keys } });
+                    if (dungeonSession.Trials.Count > 0)
+                        ctx.Notify(Cmd.ScTmpCharacterAddNtf, new SC_TmpCharacter_Add_Ntf { List = { Trials(dungeonSession).List } });
+                    ctx.AfterCommit(() => ctx.Player.TeamSession = dungeonSession);
+                    return;
+                }
+            }
+            else if (previousMapId == activeDungeon.MapID && target.Id != activeDungeon.MapID)
+            {
+                ctx.State.ActiveDungeonId = 0;
+                ctx.State.ActiveDungeonPlayId = 0;
+                ctx.State.ActiveDungeonBattleId = 0;
+                ctx.AfterCommit(() => ctx.Player.SettledDungeonFinish = null);
+            }
+        }
+
         TeamSession? mapSession = null;
         if (tables.TryGet<P_MapDataTable>(target.Id, out var scene) &&
             scene.MapTeamId != 0 &&
@@ -216,7 +313,7 @@ public sealed partial class TeamService
                 ctx.Notify(Cmd.ScTmpCharacterAddNtf, new SC_TmpCharacter_Add_Ntf { List = { Trials(mapSession).List } });
             ctx.AfterCommit(() => ctx.Player.TeamSession = mapSession);
         }
-        else if (previousMapId != target.Id)
+        else if (previousMapId != target.Id || old.Type is Kind.Dungeon or Kind.DungeonConfig)
         {
             if (old.Trials.Count > 0)
                 ctx.Notify(Cmd.ScTmpCharacterDelNtf, new SC_TmpCharacter_Del_Ntf { List = { old.Trials.Keys } });

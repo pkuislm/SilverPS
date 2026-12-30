@@ -16,6 +16,7 @@ public sealed class GlobalEventEvaluator
     private readonly Dictionary<uint, uint> _charRarity = [];
     private readonly Dictionary<uint, uint> _motiveRarity = [];
     private readonly Dictionary<uint, uint> _motiveType = [];
+    private readonly Dictionary<uint, (uint NodeId, uint Level)> _worldSkillNodeLevels = [];
 
     public GlobalEventEvaluator(ITableManager tables)
     {
@@ -68,6 +69,12 @@ public sealed class GlobalEventEvaluator
                 if (row.TryGet<uint>("Type", out var mt))
                     _motiveType[id] = mt;
             }
+        }
+        if (tables.TryGet("P_WorldSkillTreeNodeLevelTable", out _))
+        {
+            foreach (var row in tables.Rows<P_WorldSkillTreeNodeLevelTable>())
+                if (row.ID != 0 && row.NodeID != 0)
+                    _worldSkillNodeLevels[row.ID] = (row.NodeID, Math.Max(1u, row.Level));
         }
     }
 
@@ -512,14 +519,19 @@ public sealed class GlobalEventEvaluator
                 progress = state.HouseIncomeClaimCount;
                 break;
 
-            case 129: // GES_WorldSkillNodeLevel
+            case 129: // GES_WorldSkillNodeLevel (Args[0] is P_WorldSkillTreeNodeLevelTable.ID, e.g. 10011 -> NodeID=1001, Lv=1)
             {
-                if (args.Count > 0 && TryParseUInt(args[0], out var nid))
-                    progress = (state.WorldSkillTrees.Values.Any(t => t.GetValueOrDefault(nid) >= 1) ||
-                                state.ReadGuides.Contains(nid) ||
-                                CheckEventTrigger(state, 129, args)) ? 1UL : 0UL;
+                if (args.Count > 0 && TryParseUInt(args[0], out var argId))
+                {
+                    var matched = _worldSkillNodeLevels.TryGetValue(argId, out var req)
+                        ? state.WorldSkillTrees.Values.Any(t => t.GetValueOrDefault(req.NodeId) >= req.Level)
+                        : state.WorldSkillTrees.Values.Any(t => t.GetValueOrDefault(argId) >= 1);
+                    progress = (matched || state.ReadGuides.Contains(argId) || CheckEventTrigger(state, 129, args)) ? 1UL : 0UL;
+                }
                 else
+                {
                     progress = 0UL;
+                }
                 break;
             }
             case 144: // GES_AbyssHighestLayer

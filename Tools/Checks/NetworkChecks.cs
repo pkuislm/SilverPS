@@ -20,7 +20,7 @@ using SilverPalace.Resource;
 internal static partial class NetworkChecks
 {
     private static SilverGateway Gateway(ResourceCatalog resources, MongoPlayerStore store,
-        PlayerDispatcher dispatcher, WorldSessions world)
+        PlayerDispatcher dispatcher, WorldSessions world, bool enableUdp = true)
     {
         var login = new LoginService(store, dispatcher, world, resources.Tables, TimeProvider.System);
         var characters = new CharacterService(resources.Tables);
@@ -32,7 +32,7 @@ internal static partial class NetworkChecks
             resources.Tables, TimeProvider.System);
         var battle = new BattleService(resources.Tables, characters, TimeProvider.System);
         return new SilverGateway(0, new CommandRouter(resources, login, handlers, gameplay, motives, battle),
-            NullLogger<SilverGateway>.Instance);
+            NullLogger<SilverGateway>.Instance, enableUdp: enableUdp);
     }
 
     public static async Task<ulong> Run(ResourceCatalog resources, MongoPlayerStore store)
@@ -62,8 +62,9 @@ internal static partial class NetworkChecks
             await pending.ConnectAsync(IPAddress.Loopback, gateway.Port, token);
             await pending.GetStream().WriteAsync(new byte[] { 1, 0 }, token);
             using var second = await SilverConnection.ConnectAsync("127.0.0.1", gateway.Port, token);
-            Check(first.ConnectionId != second.ConnectionId && first.UdpPort == 0 && second.UdpPort == 0,
-                "Expected distinct TCP sessions with UDP disabled");
+            Check(first.ConnectionId != second.ConnectionId &&
+                first.UdpPort == gateway.UdpPort && second.UdpPort == gateway.UdpPort && first.UdpPort > 0,
+                "Expected distinct TCP sessions advertising the active UDP gate port");
 
             var ping = ByteString.CopyFrom(0, 255, 128, 1);
             var gatePing = ByteString.CopyFromUtf8("gate");
@@ -94,7 +95,128 @@ internal static partial class NetworkChecks
         }
         await ExpectClosed(pending);
         Check(world.Count == 0, "Network role was left online after shutdown");
+        await CheckUdpChannel(resources, store, token);
         return role;
+    }
+
+    private static async Task CheckUdpChannel(ResourceCatalog resources, MongoPlayerStore store, CancellationToken token)
+    {
+        await using var dispatcher = new PlayerDispatcher();
+        var world = new WorldSessions(TimeProvider.System);
+
+        using (var tcpOnly = Gateway(resources, store, dispatcher, world, enableUdp: false))
+        {
+            await tcpOnly.StartAsync(token);
+            try
+            {
+                using var disabledPeer = await SilverConnection.ConnectAsync("127.0.0.1", tcpOnly.Port, token);
+                Check(tcpOnly.UdpPort == 0 && disabledPeer.UdpPort == 0,
+                    "Expected UDP port 0 when UDP gateway is disabled");
+            }
+            finally
+            {
+                await tcpOnly.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3));
+            }
+        }
+
+        using var gateway = Gateway(resources, store, dispatcher, world, enableUdp: true);
+        await gateway.StartAsync(token);
+        try
+        {
+            using var peer = await SilverConnection.ConnectAsync("127.0.0.1", gateway.Port, token);
+            Check(gateway.UdpPort > 0 && peer.UdpPort == gateway.UdpPort,
+                "UDP gateway did not advertise its bound UDP port");
+
+            // Verify UDP heartbeat echo and server timestamp.
+            const ulong clientSentMs = 1234567890UL;
+            var beforeHbMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            await peer.SendUdpHeartbeatAsync(clientSentMs, token);
+            var ack = await peer.ReceiveUdpHeartbeatAckAsync(token);
+            Check(ack.ClientSentMs == clientSentMs && ack.ServerTimeMs >= (ulong)Math.Max(0L, beforeHbMs - 1000),
+                $"Invalid UDP heartbeat ack: sent={ack.ClientSentMs}, server={ack.ServerTimeMs}");
+
+            var c = new Client(peer, token);
+            var loginAcc = await c.Request(10001,
+                new CS_Account_Login { Userid = ByteString.CopyFromUtf8("checks-udp") },
+                10002, SC_Account_Login.Parser);
+            Check(loginAcc.Result == 0, "UDP check account login failed");
+            var created = await c.Request(10005,
+                new CS_Create_Role { RoleName = ByteString.CopyFromUtf8("测UDP") },
+                10006, SC_Create_Role.Parser);
+            var roleId = created.BriefRole.RoleId;
+            await c.Bind(roleId);
+
+            await c.Enter(roleId, WorldMap);
+            await c.Finish(roleId, WorldMap);
+
+            // Send stale position, then real position, then replay the stale datagram.
+            var staleDatagram = peer.BuildUdpDatagram(Packet(20002, new CS_LocationSync
+            {
+                Location = new Vector3Int { X = 111, Y = 222, Z = 333 },
+                MapId = WorldMap,
+                UsingMemberSlot = 1
+            }.ToByteString()));
+            await peer.SendRawUdpDatagramAsync(staleDatagram, token);
+
+            var expectedLoc = new Vector3Int { X = 132368, Y = 31939, Z = 32430 };
+            await peer.SendUdpAsync(Packet(20002, new CS_LocationSync
+            {
+                Location = expectedLoc,
+                MapId = WorldMap,
+                UsingMemberSlot = 1
+            }.ToByteString()), token);
+
+            // Exact replay must be rejected by the 64-packet anti-replay window.
+            await peer.SendRawUdpDatagramAsync(staleDatagram, token);
+
+            // Synchronize with a heartbeat ack so all earlier UDP datagrams have been processed.
+            await peer.SendUdpHeartbeatAsync(clientSentMs + 1, token);
+            var ack2 = await peer.ReceiveUdpHeartbeatAckAsync(token);
+            Check(ack2.ClientSentMs == clientSentMs + 1, "Second UDP heartbeat ack mismatch");
+
+            // Enter instance map and return to WorldMap with savepoint=0/teleport=0.
+            const ulong instanceMap = 212001001001;
+            var enterInst = await c.Request(10013, new CS_Enter_Map { RoleId = roleId, MapId = instanceMap },
+                10014, SC_Enter_Map.Parser);
+            Check(enterInst.Result == 0, $"Enter instance map failed: {enterInst.Result}");
+            var instReady = await c.Read(10017, SC_Map_Ready_Ntf.Parser);
+            Check(expectedLoc.Equals(instReady.LastLogoutLocation),
+                $"Instance map ready hint missing synced world position: {instReady}");
+            await c.Finish(roleId, instanceMap);
+
+            var returnEntry = await c.Request(10013, new CS_Enter_Map { RoleId = roleId, MapId = WorldMap },
+                10014, SC_Enter_Map.Parser);
+            Check(returnEntry.Result == 0, $"Return to world map failed: {returnEntry.Result}");
+            var returnReady = await c.Read(10017, SC_Map_Ready_Ntf.Parser);
+            Check(returnReady.BornPosType == EnmBornPosType.EnmBornPosition &&
+                expectedLoc.Equals(returnReady.LastLogoutLocation) &&
+                returnReady.Rotation == null,
+                $"World return did not restore UDP-synced position: {returnReady}");
+            await c.Finish(roleId, WorldMap);
+
+            // Verify logout flushes LastWorldLocation to MongoDB.
+            var newLoc = new Vector3Int { X = 135000, Y = 32100, Z = 33000 };
+            await peer.SendUdpAsync(Packet(20002, new CS_LocationSync
+            {
+                Location = newLoc,
+                MapId = WorldMap,
+                UsingMemberSlot = 1
+            }.ToByteString()), token);
+            await peer.SendUdpHeartbeatAsync(clientSentMs + 2, token);
+            await peer.ReceiveUdpHeartbeatAckAsync(token);
+
+            var logout = await c.Request(10011, new CS_Role_Logout { RoleId = roleId }, 10012, SC_Role_Logout.Parser);
+            Check(logout.Result == 0, "UDP check logout failed");
+
+            var (_, saved) = store.LoadGameplay(checked((long)roleId));
+            Check(saved?.LastWorldLocation is { MapId: WorldMap } loc &&
+                loc.Position.SequenceEqual([newLoc.X, newLoc.Y, newLoc.Z]),
+                "Logout did not persist UDP-synced LastWorldLocation to MongoDB");
+        }
+        finally
+        {
+            await gateway.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3));
+        }
     }
 
     private const ulong WorldMap = 101000000000;

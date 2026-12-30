@@ -41,7 +41,7 @@ public sealed class GameplayService
         Mails = new MailService(resolvedMail, Drops, time);
         Activities = new ActivityService(tables, Drops, time, ActivitySchedule);
         Expose = new ExposeService();
-        PatrolMonsters = new PatrolMonsterPositionCatalog(tables);
+        PatrolMonsters = new PatrolMonsterPositionCatalog(tables, clock: time);
         House = new HouseService(tables, Drops, evaluator, Regions, time);
         Equipment = new EquipmentService(tables, Drops, motiveService);
         Drops.TryGrantEquipment = Equipment.TryGrant;
@@ -52,7 +52,9 @@ public sealed class GameplayService
         SubModes = new SubModesService();
         Progression = new ProgressionSystemsService(tables, Drops, Regions, ActivitySchedule, time, evaluator)
         {
-            StartQuest = (ctx, key) => _quests.TryStartQuest(ctx, key)
+            StartQuest = (ctx, key) => _quests.TryStartQuest(ctx, key),
+            NotifyExternalQuestEvent = _quests.NotifyExternalEvent,
+            ActivateDungeonTeam = _teams.ActivateDungeonTeam
         };
         Gacha = new GachaService(tables, quests, characters, motiveService, GachaSchedule);
         _quests.OnStepOrQuestCompleted = (ctx, key, stepId, finished) =>
@@ -153,9 +155,35 @@ public sealed class GameplayService
                 mailsSeeded = true;
             }
         }
-        if (initializing || genderHealed || mailsSeeded || signInUpdated || regionsHealed || affinityReset || (write && !context.SessionOnly))
+        var liveSyncApplied = false;
+        if (player.HasDirtyLiveSync)
+        {
+            if (player.LastWorldLocation is { } syncedLoc)
+            {
+                state.LastWorldLocation = syncedLoc;
+                liveSyncApplied = true;
+            }
+            if (player.TeamSession.Active is null &&
+                player.LastSyncedMemberSlot is >= 1 and <= 4 and uint slot &&
+                state.Teams.Normal.TryGetValue(state.Teams.Current, out var curTeam) &&
+                curTeam.Members.ContainsKey(slot))
+            {
+                state.Teams.Foreground = slot;
+                liveSyncApplied = true;
+            }
+        }
+        var shouldSave = initializing || genderHealed || mailsSeeded || signInUpdated || regionsHealed || affinityReset || (write && !context.SessionOnly);
+        if (shouldSave)
             _store.SaveGameplay(view, state, context.Balances, context.Transition);
+        if (shouldSave && liveSyncApplied)
+            player.HasDirtyLiveSync = false;
         context.CommitSession();
         return result;
+    }
+
+    public void FlushLiveSync(OnlinePlayer player)
+    {
+        if (!player.HasDirtyLiveSync) return;
+        Execute(player, write: true, static _ => true);
     }
 }

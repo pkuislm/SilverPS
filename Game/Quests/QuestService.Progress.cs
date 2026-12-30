@@ -24,7 +24,7 @@ public sealed partial class QuestService
             // cli=1002 + srv=46 (map-enter transition) is rejected with 1203 (EnmTextActionIdNotFound) by official.
             if ((action.Client == 1002 && action.Server == 46) || (action.Client == 35 && action.Server == 53))
                 throw new RuleViolation(Code.EnmTextActionIdNotFound);
-            if (action.Client is 0 or 2 || action.Server is 3 or 4 or 6 or 18 or 20 or 23 or 26 or 31 or 41 or 42 or 44 or 49 or 52)
+            if (action.Client is 0 or 2 || action.Server is 3 or 4 or 6 or 18 or 20 or 23 or 26 or 28 or 31 or 41 or 42 or 44 or 49 or 52)
                 throw new RuleViolation(Code.EnmTextActionNotProcessing);
             // In task actions MapID names the world, not the full map instance template.
             // Sub-worlds 103..106 are streamed seamlessly inside BigWorld 100 without CS_Enter_Map.
@@ -53,7 +53,7 @@ public sealed partial class QuestService
             if ((ownerAction.Client == 1002 && ownerAction.Server == 46) ||
                 (ownerAction.Client == 35 && ownerAction.Server == 53))
                 throw new RuleViolation(Code.EnmTextActionIdNotFound);
-            var isServerAuto = ownerAction.Server is 3 or 6 or 15 or 18 or 20 or 26 or 31 or 41 or 42 or 44 or 53;
+            var isServerAuto = ownerAction.Server is 3 or 6 or 15 or 18 or 20 or 26 or 28 or 31 or 41 or 42 or 44 or 53;
             var passedOnActive = (!ownerAction.Necessary || isFail || (!ownerAction.ServerSave && isServerAuto)) &&
                                  state.Active.Find(t => t.Key == ownerKey) is { Activated: true } activeOwner &&
                                  Array.IndexOf(_config.Task(ownerKey).Steps, activeOwner.Step) > ownerStepIdx;
@@ -140,6 +140,8 @@ public sealed partial class QuestService
             18 => CaseStageReady(ctx, action.Argument),
             20 => ctx.State.Quests.Finished.Contains(new(action.Second, action.Argument)),
             23 => entered && ctx.Map?.WorldId == action.Argument,
+            28 => ulong.TryParse(action.Param, out var dungeonId28) &&
+                  ctx.State.DungeonPassCounts.GetValueOrDefault(dungeonId28) >= action.Max,
             31 or 44 => true,
             41 => ctx.State.Letters.TryGetValue(action.Argument, out var letter) &&
                   letter.State == (int)EnmLetterState.Replied &&

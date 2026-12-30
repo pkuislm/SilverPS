@@ -28,8 +28,12 @@ public sealed class ProgressionSystemsService
     private readonly uint _dailyInviteLimit;
     private readonly uint _dailyGiftTotalLimit;
     private readonly Dictionary<uint, uint> _coupleActionMemoirPhoto = [];
+    private readonly Dictionary<uint, uint> _moneyTypeToItemId = [];
+    private long _nextDungeonPlayId;
 
     public Func<GameplayContext, Quests.QuestKey, bool>? StartQuest { get; set; }
+    public Action<GameplayContext>? NotifyExternalQuestEvent { get; set; }
+    public Action<GameplayContext, ulong>? ActivateDungeonTeam { get; set; }
 
     public ProgressionSystemsService(
         ITableManager tables,
@@ -45,6 +49,14 @@ public sealed class ProgressionSystemsService
         _activitySchedule = activitySchedule;
         _clock = clock;
         _evaluator = evaluator ?? new GlobalEventEvaluator(tables);
+        _nextDungeonPlayId = (_clock.GetUtcNow().ToUnixTimeMilliseconds() << 8) | 1L;
+
+        if (tables.TryGet("P_MoneyTable", out _))
+        {
+            foreach (var row in tables.Rows<P_MoneyTable>())
+                if (row.MoneyType > 0 && row.ItemID != 0)
+                    _moneyTypeToItemId[(uint)row.MoneyType] = row.ItemID;
+        }
 
         var moneyId = DefaultBlindboxMoneyId;
         if (tables.TryGet("P_BlindBoxConstTable", out _))
@@ -430,12 +442,35 @@ public sealed class ProgressionSystemsService
         return new SC_Dungeons_Group_Unlock_Rsp { Result = 0, DungeonsGroupId = req.DungeonsGroupId };
     }
 
+    private ulong NextDungeonPlayId()
+    {
+        var value = unchecked((ulong)Interlocked.Increment(ref _nextDungeonPlayId));
+        return value == 0 ? 1UL : value;
+    }
+
+    private uint ComputeDungeonRemainCount(GameplayState state, P_DungeonsTypeTable? dtype)
+    {
+        if (dtype == null || dtype.LimitType <= 1 || dtype.LimitParam == 0)
+            return 0u;
+        uint used = 0;
+        foreach (var (did, cnt) in state.DungeonPassCounts)
+        {
+            if (_tables.TryGet<P_RepeatableDungeonsTable>(did, out var d) && d.DungeonTypeID == dtype.ID)
+                used += cnt;
+        }
+        return dtype.LimitParam > used ? dtype.LimitParam - used : 0u;
+    }
+
     public SC_Dungeons_Enter EnterDungeon(GameplayContext ctx, CS_Dungeons_Enter req)
     {
         var times = Math.Max(1u, req.ContinuousTimes);
         ctx.State.ActiveDungeonId = req.DungeonsId;
         ctx.State.ActiveDungeonRewardDropId = req.RewardSelectDropId;
         ctx.State.ActiveDungeonContinuousTimes = times;
+        ctx.State.ActiveDungeonPlayId = NextDungeonPlayId();
+        ctx.State.ActiveDungeonBattleId = 0;
+        ctx.AfterCommit(() => ctx.Player.SettledDungeonFinish = null);
+        ActivateDungeonTeam?.Invoke(ctx, req.DungeonsId);
         return new SC_Dungeons_Enter
         {
             Result = 0,
@@ -455,9 +490,14 @@ public sealed class ProgressionSystemsService
         };
         if (ctx.State.ActiveDungeonId != 0)
         {
+            var playId = ctx.State.ActiveDungeonPlayId != 0
+                ? ctx.State.ActiveDungeonPlayId
+                : NextDungeonPlayId();
             rsp.DungeonsInfo = new DungeonsCurrentData
             {
                 DungeonsId = (uint)ctx.State.ActiveDungeonId,
+                BattleId = ctx.State.ActiveDungeonBattleId,
+                PlayId = playId,
                 ContinuousTimes = Math.Max(1u, ctx.State.ActiveDungeonContinuousTimes)
             };
         }
@@ -468,25 +508,39 @@ public sealed class ProgressionSystemsService
     {
         if (req.Info != null)
         {
-            ctx.State.ActiveDungeonId = req.Info.DungeonsId;
+            if (req.Info.DungeonsId != 0)
+                ctx.State.ActiveDungeonId = req.Info.DungeonsId;
+            ctx.State.ActiveDungeonBattleId = req.Info.BattleId;
             if (req.Info.ContinuousTimes > 0)
                 ctx.State.ActiveDungeonContinuousTimes = req.Info.ContinuousTimes;
         }
+        if (ctx.State.ActiveDungeonId != 0 && ctx.State.ActiveDungeonPlayId == 0)
+            ctx.State.ActiveDungeonPlayId = NextDungeonPlayId();
         return new SC_Dungeons_Current_Data
         {
             Result = 0,
-            Info = req.Info ?? new DungeonsCurrentData()
+            Info = new DungeonsCurrentData
+            {
+                DungeonsId = (uint)ctx.State.ActiveDungeonId,
+                BattleId = ctx.State.ActiveDungeonBattleId,
+                PlayId = ctx.State.ActiveDungeonPlayId,
+                ContinuousTimes = Math.Max(1u, ctx.State.ActiveDungeonContinuousTimes)
+            }
         };
     }
 
     public SC_Dungeons_Replay ReplayDungeon(GameplayContext ctx, CS_Dungeons_Replay req)
     {
+        var playId = NextDungeonPlayId();
         if (req.DungeonsId != 0) ctx.State.ActiveDungeonId = req.DungeonsId;
+        ctx.State.ActiveDungeonPlayId = playId;
+        ctx.State.ActiveDungeonBattleId = 0;
+        ctx.AfterCommit(() => ctx.Player.SettledDungeonFinish = null);
         return new SC_Dungeons_Replay
         {
             Result = 0,
             DungeonsId = req.DungeonsId,
-            PlayId = (ulong)_clock.GetUtcNow().ToUnixTimeMilliseconds()
+            PlayId = playId
         };
     }
 
@@ -535,6 +589,7 @@ public sealed class ProgressionSystemsService
         }
         ctx.State.DungeonPassCounts[req.DungeonsId] =
             ctx.State.DungeonPassCounts.GetValueOrDefault(req.DungeonsId) + count;
+        NotifyExternalQuestEvent?.Invoke(ctx);
         var dropIds = ctx.State.DungeonRewardSelections.TryGetValue(req.DungeonsId, out var sel) &&
                       sel.SelectDropId != 0 && dungeon.RewardDrop.Contains(sel.SelectDropId)
             ? new[] { sel.SelectDropId }
@@ -559,25 +614,109 @@ public sealed class ProgressionSystemsService
 
     public SC_Dungeons_Finish FinishDungeon(GameplayContext ctx, CS_Dungeons_Finish req)
     {
-        if (req.Victory && req.DungeonsId != 0)
+        var dungeonId = req.DungeonsId != 0 ? req.DungeonsId : ctx.State.ActiveDungeonId;
+        if (!req.Victory &&
+            ctx.Player.SettledDungeonFinish is { } settled &&
+            settled.DungeonId == dungeonId &&
+            settled.PlayId != 0 &&
+            settled.PlayId == ctx.State.ActiveDungeonPlayId)
         {
-            var nextCount = ctx.State.DungeonPassCounts.GetValueOrDefault(req.DungeonsId) + 1;
-            ctx.State.DungeonPassCounts[req.DungeonsId] = nextCount;
-            ctx.Notify(Cmd.ScDungeonsDataNtf, new SC_Dungeons_Data_Ntf
+            ctx.SessionOnly = true;
+            return settled.Response.Clone();
+        }
+
+        P_RepeatableDungeonsTable? dungeon = null;
+        if (dungeonId != 0)
+            _tables.TryGet<P_RepeatableDungeonsTable>(dungeonId, out dungeon);
+        P_DungeonsTypeTable? dtype = dungeon != null && _tables.TryGet<P_DungeonsTypeTable>(dungeon.DungeonTypeID, out var dt)
+            ? dt
+            : null;
+
+        if (!req.Victory)
+        {
+            ctx.SessionOnly = true;
+            return new SC_Dungeons_Finish
             {
-                FinishCount = { new CSOneDungeonsFinishData { Id = req.DungeonsId, Count = nextCount } }
-            });
+                Result = (int)EnmTextCode.EnmTextDungeonsFail,
+                RemainCount = ComputeDungeonRemainCount(ctx.State, dtype)
+            };
+        }
+
+        var worldLvBefore = ctx.State.WorldLevel;
+        var prevCount = dungeonId != 0 ? ctx.State.DungeonPassCounts.GetValueOrDefault(dungeonId) : 0u;
+        if (dungeonId != 0)
+            ctx.State.DungeonPassCounts[dungeonId] = prevCount + 1;
+
+        NotifyExternalQuestEvent?.Invoke(ctx);
+
+        var rewardOrder = new List<uint>();
+        var rewardTotals = new Dictionary<uint, uint>();
+        if (dungeon != null && dtype is { RewardMethod: 1 })
+        {
+            void GrantDirectDrop(uint dropId)
+            {
+                foreach (var (itemId, itemCount) in _drops.ResolveDrop(dropId))
+                {
+                    _drops.GrantItem(ctx, itemId, itemCount, EnmItemReason.EnmItemChangeDungeonsEnd);
+                    if (!rewardTotals.ContainsKey(itemId))
+                    {
+                        rewardOrder.Add(itemId);
+                        rewardTotals[itemId] = itemCount;
+                    }
+                    else
+                    {
+                        rewardTotals[itemId] += itemCount;
+                    }
+                }
+            }
+
+            if (prevCount == 0 && dungeon.FirstPassRewardDrop != 0)
+                GrantDirectDrop(dungeon.FirstPassRewardDrop);
+            if (dungeon.RewardDrop.Count > 0 && (prevCount == 0 || dtype.Type != 9))
+            {
+                foreach (var dropId in dungeon.RewardDrop)
+                    GrantDirectDrop(dropId);
+            }
+        }
+
+        if (dungeonId != 0)
+        {
+            var dataNtf = new SC_Dungeons_Data_Ntf
+            {
+                FinishCount = { new CSOneDungeonsFinishData { Id = dungeonId, Count = prevCount + 1 } }
+            };
+            if (dtype != null)
+            {
+                uint typeTotal = 0;
+                foreach (var (did, cnt) in ctx.State.DungeonPassCounts)
+                    if (_tables.TryGet<P_RepeatableDungeonsTable>(did, out var dr) && dr.DungeonTypeID == dtype.ID)
+                        typeTotal += cnt;
+                dataNtf.Info.Add(new CSDungeonsTypeInstanceData
+                {
+                    TypeInstance = dtype.ID,
+                    CountDay = dtype.LimitType == 2 ? typeTotal : 0u,
+                    CountWeek = dtype.LimitType == 3 ? typeTotal : 0u
+                });
+            }
+            ctx.Notify(Cmd.ScDungeonsDataNtf, dataNtf);
         }
 
         var rsp = new SC_Dungeons_Finish
         {
             Result = 0,
-            TeamLvBefore = ctx.State.TeamLevel,
-            TeamLvAfter = ctx.State.TeamLevel,
-            ContinuousTimes = Math.Max(1u, ctx.State.ActiveDungeonContinuousTimes)
+            TeamLvBefore = worldLvBefore,
+            TeamLvAfter = ctx.State.WorldLevel,
+            ContinuousTimes = Math.Max(1u, ctx.State.ActiveDungeonContinuousTimes),
+            RemainCount = ComputeDungeonRemainCount(ctx.State, dtype)
         };
+        foreach (var itemId in rewardOrder)
+            rsp.RewardList.Add(new CmdItem { ItemId = itemId, ItemNum = rewardTotals[itemId] });
         if (req.HordeData != null)
             rsp.HordeData = new HordeFinishDataRes { KillCount = req.HordeData.KillCount };
+
+        var playId = ctx.State.ActiveDungeonPlayId;
+        if (dungeonId != 0 && playId != 0)
+            ctx.AfterCommit(() => ctx.Player.SettledDungeonFinish = new(dungeonId, playId, rsp.Clone()));
         return rsp;
     }
 
@@ -1498,7 +1637,7 @@ public sealed class ProgressionSystemsService
         GameplayContext ctx, CS_WorldSkillTree_Upgrade_Node_Req req)
     {
         if (!_tables.TryGet<P_WorldSkillTreeNodeTable>(req.NodeId, out var node))
-            throw new RuleViolation(EnmTextCode.EnmTextParamNotValid);
+            throw new RuleViolation(EnmTextCode.EnmTextWorldSkillTreeNodeNotFound);
         var treeType = req.TreeType != 0 ? req.TreeType : (uint)node.TreeType;
         if (!ctx.State.WorldSkillTrees.TryGetValue(treeType, out var nodes))
             ctx.State.WorldSkillTrees[treeType] = nodes = [];
@@ -1509,11 +1648,22 @@ public sealed class ProgressionSystemsService
             levelRow = _tables.Rows<P_WorldSkillTreeNodeLevelTable>()
                 .FirstOrDefault(r => r.NodeID == req.NodeId && r.Level == nextLevel);
         if (levelRow == null)
-            throw new RuleViolation(EnmTextCode.EnmTextParamNotValid);
+            throw new RuleViolation(nextLevel > 1
+                ? EnmTextCode.EnmTextWorldSkillTreeAlreadyMaxLevel
+                : EnmTextCode.EnmTextParamNotValid);
 
+        var costs = new List<(uint ItemId, uint Count)>();
         foreach (var (itemId, count) in ParseItemPairs(levelRow.CostItems))
-            ctx.Change(itemId, -(long)count, (int)EnmItemReason.EnmItemChangeWorldSkillTreeUpgrade);
-        foreach (var (itemId, count) in ParseItemPairs(levelRow.CostCoin))
+            costs.Add((itemId, count));
+        foreach (var (rawId, count) in ParseItemPairs(levelRow.CostCoin))
+            costs.Add((_moneyTypeToItemId.TryGetValue(rawId, out var mappedItem) ? mappedItem : rawId, count));
+
+        foreach (var (itemId, count) in costs)
+        {
+            if (ctx.Count(itemId) < count)
+                throw new RuleViolation(EnmTextCode.EnmTextWorldSkillTreeNoItems);
+        }
+        foreach (var (itemId, count) in costs)
             ctx.Change(itemId, -(long)count, (int)EnmItemReason.EnmItemChangeWorldSkillTreeUpgrade);
 
         nodes[req.NodeId] = nextLevel;
